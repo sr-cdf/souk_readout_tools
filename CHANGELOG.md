@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**`low_confidence_fit` now checks the anl power law, not the resonator chi2** (breaking: `chi2_outlier_mad_clip` -> `max_crossing_mismatch_db`)
+- Flags a tone when its power-law target power is more than 1 dB from where the
+  measured anl crosses `target_anl` (`anl_crossing_dbm`, `anl_crossing_mismatch_db`).
+- The chi2 gate counted bifurcated rows (chi2 2-7 up to -99 dBm, 572 at the top
+  step) and distorted dips with clean power laws: krm4-mcr row 1 sent 47-52 of
+  369 tones to the population fallback, two of them at/above their own p_bif.
+  Now 3; median mismatch 0.02 dB. `median_reduced_chi2` (below bifurcation) is
+  kept for reference.
+
 **Fixed: a frequency write after a config push zeroed the tone phases**
 - A push without a comb resets the server's tone cache but leaves the board's
   tones; the next `set_tone_frequencies` (e.g. `run_power_sweep`'s pre-flight)

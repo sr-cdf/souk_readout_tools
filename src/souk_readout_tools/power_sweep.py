@@ -4524,14 +4524,12 @@ DEFAULT_BIFURCATION_BACKOFF_DB = 3.0
 #   * the multi-resonance gate is a gap in fitted fr measured in each tone's own
 #     linewidths.
 DEFAULT_MAX_EXTRAPOLATION_DB = 5.0
-# 3.5 is the Iglewicz-Hoaglin modified-z outlier cutoff: a standard,
-# distribution-agnostic robust threshold, not a value tuned to any one run.
-DEFAULT_CHI2_OUTLIER_MAD_CLIP = 3.5
+# Largest disagreement, in dB, between the power the ANL power law solves for
+# target_anl and the power where the measured anl actually crosses it.  On
+# krm4-mcr (369 tones, 2026-11-03) the median was 0.02 dB and 95% were within
+# 0.14 dB; 1 dB is well under the 2.75 dB power step.
+DEFAULT_MAX_CROSSING_MISMATCH_DB = 1.0
 DEFAULT_MULTI_RESONANCE_LINEWIDTHS = 3.0
-# A relative chi2 gate needs a population to compare against; below this many
-# tones with a finite median reduced_chi2 the gate is disabled rather than
-# tuned on too few points.
-_CHI2_GATE_MIN_TONES = 8
 
 # Cross-checks available only on a bidirectional run (direction='both').
 # The mismatch tolerance is added to the onset's own half-step uncertainty,
@@ -5192,9 +5190,16 @@ def _row_success(row):
     return not (success is False or success == 0)
 
 
-def _tone_median_reduced_chi2(tone_rows):
-    """Median ``reduced_chi2`` over a tone's successful rows (``NaN`` if none)."""
-    vals = []
+def _tone_median_reduced_chi2(tone_rows, bifurcation_anl=None):
+    """Median ``reduced_chi2`` over a tone's successful rows (``NaN`` if none).
+
+    With ``bifurcation_anl``, only rows below bifurcation (finite ``anl`` under
+    it, not hysteretic) count, falling back to every row if none are.  Above
+    bifurcation the sweep jumps and no tone fits well (krm4-mcr, 2026-11-03:
+    median chi2 2-7 up to -99 dBm, 572 at the top step), so those rows say
+    when a tone bifurcates, not how good its fits are.  Reported only.
+    """
+    vals, sub_bif = [], []
     for row in tone_rows:
         if not _row_success(row):
             continue
@@ -5202,35 +5207,38 @@ def _tone_median_reduced_chi2(tone_rows):
             v = float(row.get("reduced_chi2", np.nan))
         except (TypeError, ValueError):
             continue
-        if np.isfinite(v) and v > 0.0:
-            vals.append(v)
+        if not (np.isfinite(v) and v > 0.0):
+            continue
+        vals.append(v)
+        try:
+            anl = float(row.get("anl", np.nan))
+        except (TypeError, ValueError):
+            anl = np.nan
+        hyst = row.get("hysteretic")
+        hysteretic = isinstance(hyst, (bool, np.bool_)) and bool(hyst)
+        if (bifurcation_anl is not None and np.isfinite(anl)
+                and anl < float(bifurcation_anl) and not hysteretic):
+            sub_bif.append(v)
+    vals = sub_bif or vals
     return float(np.median(vals)) if vals else float("nan")
 
 
-def _population_reduced_chi2_threshold(median_chi2_by_tone, *, clip):
-    """Data-driven ``reduced_chi2`` ceiling from the run's own tone population.
+def _measured_anl_crossing_dbm(powers, anl, valid, target_anl):
+    """Power where the measured anl first rises through ``target_anl``.
 
-    Flags tones whose typical fit quality is a robust outlier *relative to the
-    other tones in the same run*: the threshold is ``exp(median + clip*sigma)``
-    of ``log(reduced_chi2)`` across tones, with ``sigma`` estimated by MAD.
-    Returns ``inf`` (gate disabled) when ``clip`` is ``None``, there are fewer
-    than :data:`_CHI2_GATE_MIN_TONES` finite tones, or the scatter is degenerate.
-    Working in log space keeps the estimate robust to the long high-chi2 tail.
+    Interpolated in ``log(anl)`` between the two valid rows that straddle the
+    target, in power order.  ``NaN`` if no pair straddles it (the target is
+    outside the measured range, or anl never rises through it).
     """
-    if clip is None:
-        return float("inf")
-    med = np.asarray(
-        [m for m in median_chi2_by_tone if np.isfinite(m) and m > 0.0],
-        dtype=float,
-    )
-    if med.size < _CHI2_GATE_MIN_TONES:
-        return float("inf")
-    log_chi2 = np.log(med)
-    sigma = _robust_sigma(log_chi2)
-    if not (np.isfinite(sigma) and sigma > 0.0):
-        return float("inf")
-    centre = float(np.median(log_chi2))
-    return float(np.exp(centre + float(clip) * sigma))
+    use = (np.asarray(valid, dtype=bool) & np.isfinite(powers)
+           & np.isfinite(anl) & (anl > 0.0))
+    order = np.flatnonzero(use)[np.argsort(np.asarray(powers)[use])]
+    p, a = np.asarray(powers)[order], np.asarray(anl)[order]
+    for i in range(len(p) - 1):
+        if a[i] <= target_anl < a[i + 1] and p[i + 1] > p[i]:
+            frac = np.log(target_anl / a[i]) / np.log(a[i + 1] / a[i])
+            return float(p[i] + frac * (p[i + 1] - p[i]))
+    return float("nan")
 
 
 def _fr_bimodal_gap_linewidths(tone_rows, *, min_side=2):
@@ -5306,7 +5314,7 @@ def _find_best_power_for_tone(
     anl_fit_min_slope,
     anl_fit_weight_by_uncertainty,
     max_extrapolation_db,
-    reduced_chi2_threshold,
+    max_crossing_mismatch_db,
     multi_resonance_linewidths,
     hysteresis_cap,
     hysteresis_backoff_db,
@@ -5722,12 +5730,25 @@ def _find_best_power_for_tone(
         power_law_usable = False
         flags.append("outside_operating_window")
 
-    # (B) Fit-quality: median reduced_chi2 a robust outlier vs the run's tones.
-    median_reduced_chi2 = _tone_median_reduced_chi2(rows)
+    # (B) Fit quality: does the power law's target power agree with where the
+    # measured anl actually crosses target_anl?  Judged on the anl the pick is
+    # solved from, not the resonator fits' reduced_chi2: a distorted dip can
+    # fit badly (chi2 ~100 at low drive, krm4-mcr 2026-11-03) and still cross
+    # the target exactly where its power law says.  No crossing (target
+    # outside the measured range) leaves the other guards to decide.  The
+    # median chi2 below bifurcation is still recorded.
+    median_reduced_chi2 = _tone_median_reduced_chi2(rows, bifurcation_anl)
+    anl_crossing_dbm = _measured_anl_crossing_dbm(
+        powers, anl, anl_fit_valid, float(target_anl))
+    anl_crossing_mismatch_db = (
+        float(target_power) - anl_crossing_dbm
+        if target_power is not None and np.isfinite(anl_crossing_dbm)
+        else float("nan")
+    )
     if (
-        np.isfinite(reduced_chi2_threshold)
-        and np.isfinite(median_reduced_chi2)
-        and median_reduced_chi2 > reduced_chi2_threshold
+        max_crossing_mismatch_db is not None
+        and np.isfinite(anl_crossing_mismatch_db)
+        and abs(anl_crossing_mismatch_db) > float(max_crossing_mismatch_db)
     ):
         power_law_usable = False
         flags.append("low_confidence_fit")
@@ -5961,10 +5982,8 @@ def _find_best_power_for_tone(
         "flagged": bool(flags),
         "operating_window_dbm": [pmin_meas, pmax_meas],
         "median_reduced_chi2": median_reduced_chi2,
-        "reduced_chi2_threshold": (
-            float(reduced_chi2_threshold)
-            if np.isfinite(reduced_chi2_threshold) else None
-        ),
+        "anl_crossing_dbm": anl_crossing_dbm,
+        "anl_crossing_mismatch_db": anl_crossing_mismatch_db,
         "fr_gap_linewidths": fr_gap_linewidths,
         "shares_window": shares_window,
         "n_dips_in_window": n_dips_in_window,
@@ -5997,7 +6016,7 @@ def find_best_power(
     anl_fit_min_slope=0.03,
     anl_fit_weight_by_uncertainty=True,
     max_extrapolation_db=DEFAULT_MAX_EXTRAPOLATION_DB,
-    chi2_outlier_mad_clip=DEFAULT_CHI2_OUTLIER_MAD_CLIP,
+    max_crossing_mismatch_db=DEFAULT_MAX_CROSSING_MISMATCH_DB,
     multi_resonance_linewidths=DEFAULT_MULTI_RESONANCE_LINEWIDTHS,
     hysteresis_cap=True,
     hysteresis_backoff_db=DEFAULT_BIFURCATION_BACKOFF_DB,
@@ -6087,15 +6106,15 @@ def find_best_power(
       measured power window.  This is the main guard against absurd
       extrapolations (e.g. a shallow-slope fit solving hundreds of dB below
       the sweep).  Pass ``None`` to allow unbounded extrapolation.
-    - ``low_confidence_fit``: the tone's median ``reduced_chi2`` is a robust
-      outlier *relative to the other tones in the same run* — above
-      ``exp(median + chi2_outlier_mad_clip * sigma)`` of ``log(reduced_chi2)``
-      across tones, with ``sigma`` from the MAD (default clip ``3.5``, the
-      Iglewicz-Hoaglin modified-z outlier cutoff).  This
-      catches noisy/garbage sweeps without a hard-coded chi2 number; it is
-      disabled automatically for runs with fewer than
-      :data:`_CHI2_GATE_MIN_TONES` tones.  Pass ``chi2_outlier_mad_clip=None``
-      to disable.
+    - ``low_confidence_fit``: the power the ANL power law solves for
+      ``target_anl`` is more than ``max_crossing_mismatch_db`` (default ``1``)
+      from where the measured anl actually crosses ``target_anl``
+      (``anl_crossing_dbm``, interpolated in ``log(anl)`` between the two
+      straddling rows).  It judges the anl the pick is solved from, not the
+      resonator fits: a distorted dip can have a high ``reduced_chi2`` and
+      still cross the target exactly where its power law says.  Tones with
+      no measured crossing are left to the other guards.  Pass
+      ``max_crossing_mismatch_db=None`` to disable.
     - ``multi_resonance``: the fitted ``fr`` splits into clusters separated by
       more than ``multi_resonance_linewidths`` (default ``3``) median
       linewidths (``fr / Ql``), the signature of two resonances in one sweep
@@ -6149,8 +6168,10 @@ def find_best_power(
       them as ``fit_sweep_indices_down`` / ``outlier_sweep_indices_down``.
 
     Each returned row carries ``flags`` (a list of the above strings),
-    ``flagged`` (bool), ``operating_window_dbm``, ``median_reduced_chi2``,
-    ``reduced_chi2_threshold``, and ``fr_gap_linewidths``.  A one-line
+    ``flagged`` (bool), ``operating_window_dbm``, ``median_reduced_chi2``
+    (below bifurcation; for reference, it no longer gates),
+    ``anl_crossing_dbm``, ``anl_crossing_mismatch_db``, and
+    ``fr_gap_linewidths``.  A one-line
     :mod:`warnings` summary is emitted when any tone is flagged; see
     :py:func:`best_power_flag_summary` for machine-readable counts.
 
@@ -6230,13 +6251,6 @@ def find_best_power(
     for r in rows:
         rows_by_tone[int(r["tone_index"])].append(r)
 
-    # Data-driven fit-quality ceiling from this run's own tone population, so
-    # the low-confidence gate is never tuned to a particular campaign/system.
-    reduced_chi2_threshold = _population_reduced_chi2_threshold(
-        [_tone_median_reduced_chi2(rows_by_tone[tone]) for tone in tones],
-        clip=chi2_outlier_mad_clip,
-    )
-
     best_rows = [
         _find_best_power_for_tone(
             tone,
@@ -6254,7 +6268,7 @@ def find_best_power(
             anl_fit_min_slope=anl_fit_min_slope,
             anl_fit_weight_by_uncertainty=anl_fit_weight_by_uncertainty,
             max_extrapolation_db=max_extrapolation_db,
-            reduced_chi2_threshold=reduced_chi2_threshold,
+            max_crossing_mismatch_db=max_crossing_mismatch_db,
             multi_resonance_linewidths=multi_resonance_linewidths,
             hysteresis_cap=hysteresis_cap,
             hysteresis_backoff_db=hysteresis_backoff_db,
@@ -6734,6 +6748,7 @@ def _restore_best_row(row):
     for key in (
         "chosen_power_dbm", "p_bif", "p_bif_sub_3db", "bifurcation_anl",
         "median_reduced_chi2", "fr_gap_linewidths",
+        "anl_crossing_dbm", "anl_crossing_mismatch_db",
         "population_power_dbm", "superseded_power_dbm",
         "p_hyst_onset", "p_hyst_onset_err", "p_hyst_lower", "p_hyst_upper",
         "p_bif_minus_onset_db", "hysteresis_cap_dbm", "anl_direction_ratio",
