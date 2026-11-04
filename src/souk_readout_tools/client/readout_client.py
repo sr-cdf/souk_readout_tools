@@ -4858,7 +4858,11 @@ class ReadoutClient:
         Export batch accumulator snapshot data to npz, npy, json, or CSV.
 
         ``npz`` is the default and matches the original batch snapshot save
-        layout used by ``batch_snapshots(export_file=...)``.
+        layout used by ``batch_snapshots(export_file=...)``. Its snapshots
+        are stored as int32 I/Q pairs (``snapshots_tone_<i>`` of shape
+        ``(num_snapshots, len_snapshot, 2)``), the firmware's own word, when
+        they are whole int32 values, and as complex128 otherwise;
+        :py:meth:`import_batch_snapshots` returns complex128 either way.
 
         Parameters
         ----------
@@ -4895,8 +4899,17 @@ class ReadoutClient:
                     ReadoutClient._json_ready(data_dict['info']), default=str))
             if data_dict.get('date') is not None:
                 save_dict['date'] = np.array(str(data_dict['date']))
+            # Snapshot words are int32 I/Q on the FPGA, so store them as int32
+            # pairs (last axis I, Q): lossless at half the size of complex128.
+            # Anything that is not whole int32 values (processed data) stays
+            # complex128. import_batch_snapshots reads both.
             for tone_index, snap in data_dict['results'].items():
-                save_dict[f'snapshots_tone_{tone_index}'] = snap['snapshots']
+                snapshots = np.asarray(snap['snapshots'])
+                iq = np.stack([snapshots.real, snapshots.imag], axis=-1)
+                if (np.all(iq == np.round(iq))
+                        and np.all((iq >= -2**31) & (iq < 2**31))):
+                    snapshots = iq.astype(np.int32)
+                save_dict[f'snapshots_tone_{tone_index}'] = snapshots
             np.savez(filepath, **save_dict)
 
         elif file_format == 'npy':
@@ -4984,8 +4997,10 @@ class ReadoutClient:
                 for tone_index in tone_indices:
                     tone_index = int(tone_index)
                     snapshots = np.asarray(
-                        npz_data[f'snapshots_tone_{tone_index}'],
-                        dtype=np.complex128)
+                        npz_data[f'snapshots_tone_{tone_index}'])
+                    if np.issubdtype(snapshots.dtype, np.integer):
+                        snapshots = snapshots[..., 0] + 1j * snapshots[..., 1]
+                    snapshots = snapshots.astype(np.complex128)
                     results[tone_index] = {
                         'snapshots': snapshots,
                         'tone_index': tone_index,

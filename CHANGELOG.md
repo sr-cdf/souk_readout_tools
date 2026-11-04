@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Batch snapshot npz stores int32 I/Q** (`export_batch_snapshots`, `batch_snapshots(export_file=...)`)
+- `snapshots_tone_<i>` is `(num_snapshots, len_snapshot, 2)` int32, the firmware word: lossless,
+  half of complex128; non-integer data stays complex128. `import_batch_snapshots` reads both.
+- krm4-mcr row 1: 121 -> 61 MB per 20-snapshot capture. Words reach 98,674 off resonance
+  (up to 47 tones per capture past int16), so int16 is not an option.
+
 **Snapshot PSDs can divide out the PFB channel response** (`timeseries.pfb_noise_response`)
 - `plot_snapshots_psd` / `plot_batch_snapshots(psd=True)`: `pfb_correction=True` by
   default; `snapshot_psds(pfb_correction=False)`. Undoes the up-to-3 dB roll-off and
