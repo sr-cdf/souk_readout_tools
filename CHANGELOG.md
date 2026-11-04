@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+**Snapshot PSDs can divide out the PFB channel response** (`timeseries.pfb_noise_response`)
+- `plot_snapshots_psd` / `plot_batch_snapshots(psd=True)`: `pfb_correction=True` by
+  default; `snapshot_psds(pfb_correction=False)`. Undoes the up-to-3 dB roll-off and
+  fold above ~150 kHz; applied only when each tone's channel offset is known (info or
+  `pfb_offset_hz`) and the bin spacing is half the snapshot rate, else a warning.
+- krm4-mcr row 1: median off-resonance snapshot PSD at 295 kHz -1.12 dB -> +0.07 dB.
+- `export_batch_snapshots` npz now keeps `info` (as `info_json`) and `date`, so saved
+  snapshots carry their channel offsets and tone frequencies.
+
+**`plot_snapshots_psd(batch, tones=...)`** overlays several tones of a batch, like
+`plot_timestream_psd`; per-tone `reference_tone_frequency` / `pfb_offset_hz` arrays.
+
 **`find_best_power`: fallback picks follow the tone's own measured anl**
 - A tone flagged only `low_confidence_fit` takes its measured crossing
   (`chosen_criterion='anl_crossing'`) instead of the population fallback.

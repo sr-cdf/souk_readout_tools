@@ -9,15 +9,18 @@ Snapshot layout is always one axis group per tone (grid), never multi-tone
 overlay on shared axes.
 """
 
+import warnings
+from collections.abc import Mapping
+
 import numpy as np
 from ._common import (_get_pyplot, _compute_mag_phase, _dual_panels,
                        ERRORBAR_STYLE, _resolve_label, _legend,
                        _apply_deembed, _apply_phase_center,
                        _normalise_iq, _compute_mag_phase_units, UNITS)
 from ._psd import check_psd_units, psd_display_values
-from ..timeseries import (FREQ_DISS_FORMATS, _linewidth_scale, carrier_power,
-                          compute_psd, compute_psd_averaged,
-                          compute_psd_concatenated)
+from ..timeseries import (FREQ_DISS_FORMATS, _linewidth_scale, _pfb_offsets,
+                          carrier_power, compute_psd, compute_psd_averaged,
+                          compute_psd_concatenated, pfb_noise_response)
 
 
 def _snapshot_acc_len(snapshot_data, sweep_data):
@@ -332,6 +335,22 @@ def plot_snapshots(snapshot_data, format='iq_vs_t', repetitions='concatenate',
     return fig
 
 
+def _pfb_offset(snapshot_data, pfb_correction, pfb_offset_hz, func_name):
+    """The tone's PFB channel offset to divide out, or ``None`` (with a warning) when unreliable."""
+    if not pfb_correction:
+        return None
+    if pfb_offset_hz is not None:
+        return float(pfb_offset_hz)
+    tone = int(snapshot_data.get('tone_index', 0))
+    offsets, reason = _pfb_offsets(snapshot_data.get('info'), [tone],
+                                   snapshot_data['sample_rate'])
+    if offsets is None:
+        warnings.warn(f"{func_name}: PFB response not divided out for tone {tone}: "
+                      f"{reason}. Pass pfb_offset_hz= to apply it.", stacklevel=3)
+        return None
+    return float(offsets[0])
+
+
 def plot_snapshots_psd(snapshot_data, format='iq', method='averaged',
                        sweep_data=None, reference_tone_frequency=None,
                        psd_kwargs=None,
@@ -340,6 +359,7 @@ def plot_snapshots_psd(snapshot_data, format='iq', method='averaged',
                        conversion_method='linearized', calibrations=None,
                        psd_units='linear',
                        sharex=True, sharey=None, match_rx_gain='auto',
+                       pfb_correction=True, pfb_offset_hz=None, tones=None,
                        **kwargs):
     """
     Plot PSD of snapshot data.
@@ -350,9 +370,10 @@ def plot_snapshots_psd(snapshot_data, format='iq', method='averaged',
     ``doc/timeseries_analysis.md``.
 
     Args:
-        snapshot_data: dict from get_accumulator_snapshots(). A single-tone
-            batch_snapshots() dict is also accepted; for several tones pass
-            one of them, e.g. ``batch_data['results'][3]``.
+        snapshot_data: dict from get_accumulator_snapshots(), one tone's
+            entry of a batch (``batch_data['results'][3]``), or a whole
+            batch_snapshots() dict, whose tones (or the ``tones`` selected) are
+            overlaid on the same two panels, as in ``plot_timestream_psd()``.
         format: 'iq' | 'magphase' | 'freq_diss' | 'linewidths'
             Selects which quantity to compute PSD of.  Two panels:
             I/Q, magnitude/phase, or fractional frequency/dissipation.
@@ -362,7 +383,8 @@ def plot_snapshots_psd(snapshot_data, format='iq', method='averaged',
         reference_tone_frequency: Tone frequency for the freq/diss
             calculation (``format='freq_diss'``).  ``None`` (default) uses
             ``snapshot_data['info']['tones']['frequencies_hz'][tone_index]``.
-            Pass a scalar to override.
+            Pass a scalar to override, or for a batch an array indexed by
+            tone index (or a dict keyed by it).
         smooth_window_hz: Smoothing window passed to
             the linearized resonator conversion for ``format='freq_diss'``.
             Pass ``None`` or ``0`` to disable sweep smoothing.
@@ -393,12 +415,60 @@ def plot_snapshots_psd(snapshot_data, format='iq', method='averaged',
         sharey: bool or None, optional. Tie the two panels' y limits
             together, as in ``plot_timestream_psd()``: ``None`` (default) is
             on for ``'freq_diss'`` and off for ``'iq'`` / ``'magphase'``.
+        pfb_correction: bool, optional. Divide out the PFB channel's
+            response (``timeseries.pfb_noise_response``), which rolls the
+            noise off by up to 3 dB above ~150 kHz depending on where the tone
+            sits in its channel. Default ``True``. Applied only when reliable:
+            the tone's channel offset is known (``pfb_offset_hz``, or the
+            capture's ``info``) and the bin spacing is half the snapshot rate.
+            Otherwise a warning says why and the PSD is plotted as measured.
+        pfb_offset_hz: float, optional. The tone's offset from its PFB channel
+            centre, Hz, for snapshots whose ``info`` does not record it (npz
+            files saved before 2026-11-04): take it from a capture of the same
+            comb, ``info['tones']['detailed_frequency_info']['rx']
+            ['mixer_lo_offset_freq'][tone]``. For a batch, an array indexed
+            by tone index (or a dict keyed by it).
+        tones: For a batch, the tone indices to plot. ``None`` (default)
+            plots every tone in the batch.
         **kwargs: Passed to plot calls.
 
     Returns:
         matplotlib.figure.Figure
     """
+    results = snapshot_data.get('results') if 'snapshots' not in snapshot_data else None
+    if isinstance(results, Mapping):
+        available = sorted(int(k) for k, v in results.items()
+                           if isinstance(v, Mapping) and 'snapshots' in v)
+        chosen = available if tones is None else [int(k) for k in np.atleast_1d(tones)]
+        missing = [k for k in chosen if k not in results]
+        if missing:
+            raise ValueError(f"tones {missing} are not in this batch; it holds {available}")
+
+        def per_tone(value, k):
+            if isinstance(value, Mapping):
+                return value[k]
+            return value if np.ndim(value) == 0 else np.asarray(value)[k]
+        for k in chosen:
+            fig = plot_snapshots_psd(
+                results[k], format=format, method=method, sweep_data=sweep_data,
+                reference_tone_frequency=per_tone(reference_tone_frequency, k),
+                psd_kwargs=psd_kwargs, show_errors=show_errors, fig=fig,
+                label=_resolve_label(None, label, suffix=f'Tone {k}') if len(chosen) > 1 else label,
+                smooth_window_hz=smooth_window_hz, conversion_method=conversion_method,
+                calibrations=calibrations, psd_units=psd_units, sharex=sharex,
+                sharey=sharey, match_rx_gain=match_rx_gain,
+                pfb_correction=pfb_correction,
+                pfb_offset_hz=per_tone(pfb_offset_hz, k), **kwargs)
+        if len(chosen) > 1:
+            title_method = 'Averaged' if method == 'averaged' else 'Concatenated'
+            fig.suptitle(f'{len(chosen)} tones — {title_method} PSD')
+        return fig
+
     snapshot_data = _single_tone_snapshot(snapshot_data, 'plot_snapshots_psd')
+    if tones is not None and int(snapshot_data.get('tone_index', -1)) not in [
+            int(k) for k in np.atleast_1d(tones)]:
+        raise ValueError(f"this capture holds tone {snapshot_data.get('tone_index')}, "
+                         f"but tones={tones} was requested")
     snapshots = snapshot_data['snapshots']
     sample_rate = snapshot_data['sample_rate']
     tone_index = snapshot_data['tone_index']
@@ -408,6 +478,8 @@ def plot_snapshots_psd(snapshot_data, format='iq', method='averaged',
     if format in FREQ_DISS_FORMATS and sweep_data is None:
         raise ValueError(f"sweep_data is required for format={format!r}")
     check_psd_units(psd_units, format)
+    pfb_offset = _pfb_offset(snapshot_data, pfb_correction, pfb_offset_hz,
+                             'plot_snapshots_psd')
 
     if format == 'iq':
         data_top = snapshots.real
@@ -461,6 +533,10 @@ def plot_snapshots_psd(snapshot_data, format='iq', method='averaged',
         if method == 'averaged':
             f, p_mean, p_std = compute_psd_averaged(
                 data2d, sample_rate, **psd_kw)
+            if pfb_offset is not None:
+                resp = pfb_noise_response(f, pfb_offset, sample_rate)
+                p_mean = p_mean / resp
+                p_std = None if p_std is None else p_std / resp
             values = psd_display_values(p_mean, psd_units, panel_carrier)
             if show_errors and p_std is not None:
                 if psd_units == 'linear':
@@ -483,6 +559,8 @@ def plot_snapshots_psd(snapshot_data, format='iq', method='averaged',
         elif method == 'concatenated':
             f, p = compute_psd_concatenated(
                 data2d, sample_rate, **psd_kw)
+            if pfb_offset is not None:
+                p = p / pfb_noise_response(f, pfb_offset, sample_rate)
             ax.plot(f, psd_display_values(p, psd_units, panel_carrier),
                     linewidth=0.5, label=trace_label, **kwargs)
         else:
@@ -511,7 +589,7 @@ def plot_snapshots_psd(snapshot_data, format='iq', method='averaged',
 
 def plot_batch_snapshots(batch_data, format='iq_vs_t', repetitions='concatenate',
                          psd=False, psd_method='averaged', psd_kwargs=None,
-                         fig=None, label=None, **kwargs):
+                         fig=None, label=None, pfb_correction=True, **kwargs):
     """
     Plot batch snapshot data (multiple tones). One subplot row per tone.
 
@@ -526,6 +604,8 @@ def plot_batch_snapshots(batch_data, format='iq_vs_t', repetitions='concatenate'
         psd_kwargs: dict passed to compute_psd().
         fig: Existing figure.
         label: Optional legend label for the plotted traces (auto if None).
+        pfb_correction: Divide the PSD column by the PFB channel response
+            where reliable, as in ``plot_snapshots_psd()``. Default ``True``.
         **kwargs: Passed to plot calls.
 
     Returns:
@@ -571,13 +651,19 @@ def plot_batch_snapshots(batch_data, format='iq_vs_t', repetitions='concatenate'
             # PSD column
             if psd:
                 ax_psd = axes[row, 1]
+                pfb_offset = _pfb_offset(snap, pfb_correction, None,
+                                         'plot_batch_snapshots')
                 if psd_method == 'averaged':
                     f, psd_mean, psd_std = compute_psd_averaged(
                         snapshots, sample_rate, **psd_kw)
+                    if pfb_offset is not None:
+                        psd_mean = psd_mean / pfb_noise_response(f, pfb_offset, sample_rate)
                     ax_psd.plot(f, 10 * np.log10(psd_mean), linewidth=0.5)
                 else:
                     f, p = compute_psd_concatenated(
                         snapshots, sample_rate, **psd_kw)
+                    if pfb_offset is not None:
+                        p = p / pfb_noise_response(f, pfb_offset, sample_rate)
                     ax_psd.plot(f, 10 * np.log10(p), linewidth=0.5)
                 ax_psd.set_xscale('log')
                 ax_psd.set_ylabel('PSD (dB/Hz)')
@@ -654,14 +740,20 @@ def plot_batch_snapshots(batch_data, format='iq_vs_t', repetitions='concatenate'
             # PSD column
             if psd:
                 ax_psd = axes[row, td_cols]
+                pfb_offset = _pfb_offset(snap, pfb_correction, None,
+                                         'plot_batch_snapshots')
                 if psd_method == 'averaged':
                     f, psd_mean, psd_std = compute_psd_averaged(
                         snapshots, sample_rate, **psd_kw)
+                    if pfb_offset is not None:
+                        psd_mean = psd_mean / pfb_noise_response(f, pfb_offset, sample_rate)
                     psd_db = 10 * np.log10(psd_mean)
                     ax_psd.plot(f, psd_db, linewidth=0.5)
                 else:
                     f, p = compute_psd_concatenated(
                         snapshots, sample_rate, **psd_kw)
+                    if pfb_offset is not None:
+                        p = p / pfb_noise_response(f, pfb_offset, sample_rate)
                     ax_psd.plot(f, 10 * np.log10(p), linewidth=0.5)
                 ax_psd.set_xscale('log')
                 ax_psd.set_ylabel('PSD (dB/Hz)')

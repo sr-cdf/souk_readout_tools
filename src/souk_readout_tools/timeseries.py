@@ -15,6 +15,7 @@ compute PSDs of a whole timestream capture    ``timestream_psds``
 compute PSDs of pre-accumulation snapshots    ``snapshot_psds``
 average PSDs over repeated captures           ``compute_psd_averaged``
 treat repeats as one long record              ``compute_psd_concatenated``
+undo the PFB channel shape on a snapshot PSD  ``pfb_noise_response``
 compute a PSD ignoring flagged samples        ``masked_psd``
 thin a PSD for a log-frequency axis           ``log_bin_psd``
 get the carrier power behind a dBc figure     ``carrier_power``
@@ -71,6 +72,7 @@ __all__ = [
     'compute_psd',
     'compute_psd_averaged',
     'compute_psd_concatenated',
+    'pfb_noise_response',
     'masked_psd',
     'log_bin_psd',
     'carrier_power',
@@ -526,6 +528,109 @@ def compute_psd_concatenated(data_2d, sample_rate, detrend_blocks='constant',
         data_2d = scipy_signal.detrend(data_2d, axis=-1, type=kind)
     concatenated = data_2d.ravel()
     return compute_psd(concatenated, sample_rate, **kwargs)
+
+
+_PFB_PROTOTYPE = None
+
+
+def _pfb_single_bank_gain(offset_bins):
+    """Amplitude response of one PFB (or PSB) bank at ``offset_bins`` bin spacings.
+
+    Mirrors ``firmware_lib._filterbank_prototype``: 8-tap sinc x DPSS (NW = 2) on
+    mlib_devel's half-sample time axis, checked against the firmware
+    coefficients (souk-firmware#117). Kept here so the analysis layer does not
+    import firmware_lib, which needs the board's runtime; change both together.
+    """
+    global _PFB_PROTOTYPE
+    if _PFB_PROTOTYPE is None:
+        ntaps, nfft, pad = 8, 64, 32
+        t = np.arange(0.5, ntaps * nfft, 1.0) / nfft - ntaps / 2.0
+        coeffs = np.sinc(t) * scipy_signal.windows.dpss(ntaps * nfft, 2.0, sym=True)
+        amp = np.abs(np.fft.fftshift(np.fft.fft(coeffs, nfft * pad)))
+        # the prototype's natural unit is the channel width, two bin spacings
+        x = np.linspace(-nfft / 2.0, nfft / 2.0, nfft * pad, endpoint=False) * 2.0
+        _PFB_PROTOTYPE = (x, amp / np.max(amp))
+    x, amp = _PFB_PROTOTYPE
+    return np.interp(np.asarray(offset_bins, dtype=float), x, amp)
+
+
+def pfb_noise_response(f, offset_hz, sample_rate):
+    """
+    Power response of the PFB channel to white noise, at offset ``f`` from a tone.
+
+    Noise reaches a tone's snapshots through one analysis bank, centred
+    ``offset_hz`` from the tone, and the channel's output rate (two bin
+    spacings) folds the neighbouring images back in. A one-sided PSD of any
+    real projection (I, Q, magnitude, phase, frequency, dissipation) averages
+    the two sidebands. The result is 1 at the tone. It departs from 1 by more
+    than 0.01 dB only beyond about 155 kHz from the channel centre, and dips
+    by up to 3 dB where the channel edge folds onto itself. Divide a snapshot
+    PSD by it to undo the channel's shape.
+
+    It is exact for any spectrum where the folded images are negligible (within
+    about 250 kHz of the channel centre). Beyond that it assumes the noise is
+    white, which holds there because resonator noise has rolled off.
+
+    Parameters
+    ----------
+    f : array_like
+        Frequencies of the PSD, Hz.
+    offset_hz : float or array_like
+        The tone's offset from its PFB channel centre, Hz (the RX
+        ``mixer_lo_offset_freq``; within +/- half a bin spacing on the
+        standard configuration). An array gives one row per tone.
+    sample_rate : float
+        The channel (pre-accumulation, snapshot) sample rate, Hz. The bin
+        spacing is half of it.
+
+    Returns
+    -------
+    ndarray
+        Shape ``f.shape`` for a scalar offset, ``(n_offsets, f.size)`` otherwise.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> f = np.array([0.0, 100e3, 299e3])
+    >>> np.round(10 * np.log10(pfb_noise_response(f, 0.0, 600e3)), 2) + 0.0
+    array([ 0.  ,  0.  , -3.01])
+    >>> np.round(10 * np.log10(pfb_noise_response(f, [0.0, 140e3], 600e3)), 2) + 0.0
+    array([[ 0.  ,  0.  , -3.01],
+           [ 0.  , -0.61, -0.03]])
+    """
+    f = np.asarray(f, dtype=float)
+    spacing = float(sample_rate) / 2.0
+
+    def folded(nu):
+        return sum(_pfb_single_bank_gain(nu / spacing - 2 * m) ** 2 for m in range(-3, 4))
+    offset = np.asarray(offset_hz, dtype=float)[..., None]
+    return (folded(offset + f) + folded(offset - f)) / (2.0 * folded(offset))
+
+
+def _pfb_offsets(info, tone_indices, sample_rate):
+    """The tones' offsets from their PFB channel centres, Hz, or ``(None, reason)``.
+
+    Reliable only when the capture's ``info`` records them and its bin spacing
+    is half the snapshot rate, the channelizer the prototype describes.
+    """
+    rx = (((info or {}).get('tones') or {}).get('detailed_frequency_info') or {}).get('rx')
+    if not rx or rx.get('mixer_lo_offset_freq') is None:
+        return None, "the capture's info does not record the tones' channel offsets"
+    # Listed in tone order; rx 'tone_indices' are firmware channels, not tone indices.
+    offsets = np.asarray(rx['mixer_lo_offset_freq'], dtype=float)
+    idx = np.asarray(tone_indices, dtype=int)
+    if idx.size and (idx.min() < 0 or idx.max() >= offsets.size):
+        return None, "the capture's info does not cover every tone"
+    bins = np.asarray(rx.get('filterbank_bins', []), dtype=float)
+    centres = np.asarray(rx.get('filterbank_center_freq', []), dtype=float)
+    step = np.diff(bins)
+    if np.any(step != 0):
+        # median over neighbouring tones: the bin numbering wraps at the band edge
+        spacing = float(np.median(np.abs(np.diff(centres)[step != 0] / step[step != 0])))
+        if abs(spacing / (float(sample_rate) / 2.0) - 1) > 0.01:
+            return None, (f"the bin spacing ({spacing:.0f} Hz) is not half the snapshot "
+                          f"rate, so the prototype does not describe this channelizer")
+    return offsets[idx], None
 
 
 # ---------------------------------------------------------------------------
@@ -2143,7 +2248,8 @@ def snapshot_psds(snapshot_data, format='iq', tones=None, sweep_data=None,
                   calibrations=None,
                   include_dc_point=False,
                   log_bin=False,
-                  bins_per_decade=20, match_rx_gain='auto', export=None):
+                  bins_per_decade=20, match_rx_gain='auto',
+                  pfb_correction=False, pfb_offset_hz=None, export=None):
     """
     Power spectral densities of pre-accumulation snapshot blocks.
 
@@ -2201,6 +2307,19 @@ def snapshot_psds(snapshot_data, format='iq', tones=None, sweep_data=None,
         Average into logarithmically spaced bins. Default ``False``.
     bins_per_decade : float, optional
         Log bins per decade when ``log_bin=True``. Default 20.
+    pfb_correction : bool, optional
+        Divide each tone's PSD by `pfb_noise_response`, undoing the PFB
+        channel's roll-off and fold above ~150 kHz (up to 3 dB). Applied only
+        when it is reliable: the tones' channel offsets are known (from
+        ``pfb_offset_hz`` or the capture's ``info``) and the bin spacing is half
+        the snapshot rate; otherwise a warning says why and the PSDs are left
+        as measured. Default ``False``; the plotting functions default to
+        ``True``.
+    pfb_offset_hz : float or array_like, optional
+        The tones' offsets from their PFB channel centres, Hz, one per selected
+        tone, for captures whose ``info`` does not record them (npz files saved
+        before 2026-11-04). Take them from a capture of the same comb:
+        ``info['tones']['detailed_frequency_info']['rx']['mixer_lo_offset_freq']``.
 
     export : str or pathlib.Path, optional
         Write the result to this path with `export_psds` and return it
@@ -2240,6 +2359,8 @@ def snapshot_psds(snapshot_data, format='iq', tones=None, sweep_data=None,
             bin count.
         ``'n_blocks'``, ``'len_snapshot'`` : int
             Block count and block length.
+        ``'pfb_corrected'`` : bool
+            Whether the PFB channel response was divided out.
         ``'block_drift'`` : dict of ndarray
             Per panel, the standard deviation across blocks of each block's
             removed mean, divided by the within-block standard deviation.
@@ -2317,6 +2438,17 @@ def snapshot_psds(snapshot_data, format='iq', tones=None, sweep_data=None,
         oversampling = max(1.0, seg / len_snapshot)
         n_avg = max(1, 1 + (total - seg) // max(step, 1))
 
+    pfb = None
+    if pfb_correction:
+        chosen = [t for t, _ in blocks]
+        if pfb_offset_hz is not None:
+            pfb = np.broadcast_to(np.asarray(pfb_offset_hz, dtype=float), (len(chosen),))
+        else:
+            pfb, reason = _pfb_offsets(info, chosen, rate)
+            if pfb is None:
+                warnings.warn(f"snapshot_psds: PFB response not divided out: {reason}. "
+                              "Pass pfb_offset_hz= to apply it.", stacklevel=2)
+
     tone_indices, carriers = [], []
     rows = [[] for _ in panels]
     stds = [[] for _ in panels]
@@ -2347,6 +2479,10 @@ def snapshot_psds(snapshot_data, format='iq', tones=None, sweep_data=None,
             if method == 'averaged':
                 fa, p_mean, p_std = compute_psd_averaged(
                     data2d, rate, **psd_kw)
+                if pfb is not None:
+                    resp = pfb_noise_response(fa, pfb[len(tone_indices) - 1], rate)
+                    p_mean = p_mean / resp
+                    p_std = None if p_std is None else p_std / resp
                 rows[slot].append(_prepare_psd_for_log_plot(
                     fa, p_mean, include_dc_point, log_bin, bins_per_decade))
                 stds[slot].append(_prepare_psd_for_log_plot(
@@ -2355,6 +2491,8 @@ def snapshot_psds(snapshot_data, format='iq', tones=None, sweep_data=None,
             else:
                 fc, p = compute_psd_concatenated(
                     data2d, rate, detrend_blocks=detrend_blocks, **psd_kw)
+                if pfb is not None:
+                    p = p / pfb_noise_response(fc, pfb[len(tone_indices) - 1], rate)
                 rows[slot].append(_prepare_psd_for_log_plot(
                     fc, p, include_dc_point, log_bin, bins_per_decade))
 
@@ -2383,6 +2521,7 @@ def snapshot_psds(snapshot_data, format='iq', tones=None, sweep_data=None,
         'effective_dof': 2.0 * n_avg / oversampling,
         'n_blocks': int(n_blocks),
         'len_snapshot': int(len_snapshot),
+        'pfb_corrected': pfb is not None,
         'block_drift': {name: np.asarray(d, dtype=float)
                         for name, d in zip(panels, drift)},
         'cleaning': None,

@@ -4888,6 +4888,13 @@ class ReadoutClient:
                 'tone_indices': data_dict['tone_indices'],
                 'firmware_indices': data_dict['firmware_indices'],
             }
+            # The capture-time info (tone frequencies, PFB channel offsets,
+            # acc_len) as JSON, so the file stays self-describing without pickle.
+            if data_dict.get('info') is not None:
+                save_dict['info_json'] = np.array(json.dumps(
+                    ReadoutClient._json_ready(data_dict['info']), default=str))
+            if data_dict.get('date') is not None:
+                save_dict['date'] = np.array(str(data_dict['date']))
             for tone_index, snap in data_dict['results'].items():
                 save_dict[f'snapshots_tone_{tone_index}'] = snap['snapshots']
             np.savez(filepath, **save_dict)
@@ -4968,6 +4975,11 @@ class ReadoutClient:
                 firmware_indices = np.asarray(
                     npz_data['firmware_indices']
                     if 'firmware_indices' in npz_data.files else [])
+                info = (ReadoutClient._restore_json_value(
+                            json.loads(str(npz_data['info_json'])))
+                        if 'info_json' in npz_data.files else None)
+                date = (str(npz_data['date'])
+                        if 'date' in npz_data.files else None)
                 results = {}
                 for tone_index in tone_indices:
                     tone_index = int(tone_index)
@@ -4989,6 +5001,10 @@ class ReadoutClient:
                 'tone_frequencies': tone_frequencies,
                 'firmware_indices': firmware_indices,
             }
+            if info is not None:
+                data_dict['info'] = info
+            if date is not None:
+                data_dict['date'] = date
             if len_snapshot is not None:
                 data_dict['len_snapshot'] = (
                     int(len_snapshot.item())
