@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**`find_best_power`: fallback picks follow the tone's own measured anl**
+- A tone flagged only `low_confidence_fit` takes its measured crossing
+  (`chosen_criterion='anl_crossing'`) instead of the population fallback.
+- Population picks are capped at the tone's crossing, else the lowest row with
+  anl >= target (`measured_anl_cap_dbm`, `measured_anl_capped`).
+- krm4-mcr row 1: power-law picks unchanged; at target 0.01, 95 tones take their
+  crossing and over-2x fallback picks drop 27 -> 12; at 0.1/0.3/0.385 none is over
+  2x or past anl 0.6 (was 7/2/2; tones 150, 291 had reached anl ~1).
+
 **`low_confidence_fit` now checks the anl power law, not the resonator chi2** (breaking: `chi2_outlier_mad_clip` -> `max_crossing_mismatch_db`)
 - Flags a tone when its power-law target power is more than 1 dB from where the
   measured anl crosses `target_anl` (`anl_crossing_dbm`, `anl_crossing_mismatch_db`).

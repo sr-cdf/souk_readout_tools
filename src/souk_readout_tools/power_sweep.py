@@ -5736,7 +5736,9 @@ def _find_best_power_for_tone(
     # fit badly (chi2 ~100 at low drive, krm4-mcr 2026-11-03) and still cross
     # the target exactly where its power law says.  No crossing (target
     # outside the measured range) leaves the other guards to decide.  The
-    # median chi2 below bifurcation is still recorded.
+    # median chi2 below bifurcation is still recorded.  A tone flagged only
+    # here takes its measured crossing in Stage 4 rather than the population
+    # fallback.
     median_reduced_chi2 = _tone_median_reduced_chi2(rows, bifurcation_anl)
     anl_crossing_dbm = _measured_anl_crossing_dbm(
         powers, anl, anl_fit_valid, float(target_anl))
@@ -5825,7 +5827,12 @@ def _find_best_power_for_tone(
 
     # Stage 4: choose the most reliable available criterion.  The continuous
     # ANL power-law pick wins when it passed its diagnostics *and* the guards
-    # above; otherwise fall back to the highest-power row whose measured anl is
+    # above.  When the only objection is that the power law disagrees with
+    # where the measured anl crosses target_anl, the measured crossing is the
+    # tone's own direct answer and is used as-is (krm4-mcr row 1, target
+    # 0.01: the bottom-step anl sat 20-50% under the power law, and the
+    # population fallback then drove 36 tones past twice the target).
+    # Otherwise fall back to the highest-power row whose measured anl is
     # below the target, then to the row whose measured anl is nearest to the
     # target among those still below the bifurcation threshold, and finally to
     # the lowest measured power.
@@ -5870,6 +5877,13 @@ def _find_best_power_for_tone(
         chosen_sweep = anl_power_law_pick["sweep_index"]
         chosen_reference = anl_power_law_pick["reference_sweep_index"]
         criterion = anl_power_law_pick["criterion"]
+    elif flags == ["low_confidence_fit"]:
+        chosen_power = anl_crossing_dbm
+        chosen_sweep = None
+        chosen_reference = _nearest_measured_sweep_index(
+            powers, sweep_idx, chosen_power
+        )
+        criterion = "anl_crossing"
     elif anl_pick is not None:
         chosen_power = anl_pick["power_dbm"]
         chosen_sweep = anl_pick["sweep_index"]
@@ -6113,7 +6127,9 @@ def find_best_power(
       straddling rows).  It judges the anl the pick is solved from, not the
       resonator fits: a distorted dip can have a high ``reduced_chi2`` and
       still cross the target exactly where its power law says.  Tones with
-      no measured crossing are left to the other guards.  Pass
+      no measured crossing are left to the other guards.  A tone flagged
+      only by this guard takes the measured crossing itself
+      (``anl_crossing``), not a fallback.  Pass
       ``max_crossing_mismatch_db=None`` to disable.
     - ``multi_resonance``: the fitted ``fr`` splits into clusters separated by
       more than ``multi_resonance_linewidths`` (default ``3``) median
@@ -6176,7 +6192,9 @@ def find_best_power(
     :py:func:`best_power_flag_summary` for machine-readable counts.
 
     The top-level ``chosen_*`` fields use the ANL power-law pick when it is
-    reliable *and passes the guards above*, otherwise fall back in order to:
+    reliable *and passes the guards above*.  A tone that fails only
+    ``low_confidence_fit`` takes the power where its measured anl crosses
+    ``target_anl`` (``anl_crossing``).  Any other tone falls back in order to:
     the highest measured power with ``anl < target_anl`` (``anl_threshold``);
     the row whose measured ``anl`` is nearest to ``target_anl`` among those
     still below ``bifurcation_anl`` (``anl_nearest_target``, for sweeps where
@@ -6209,7 +6227,11 @@ def find_best_power(
     failed is often nonsense, and extrapolating on it is confidently wrong.
     ``population_fallback_min_tones`` (default ``8``) is how many reliable
     tones the line needs before it is fitted at all; below that the median is
-    used.  Rescued rows keep ``superseded_criterion`` /
+    used.  The population pick is then capped at the tone's own measured anl:
+    no higher than ``anl_crossing_dbm``, or with no crossing than the lowest
+    valid row already at or over ``target_anl`` (``measured_anl_cap_dbm``,
+    ``measured_anl_capped``), since the line knows only the tone's Q.
+    Rescued rows keep ``superseded_criterion`` /
     ``superseded_power_dbm``, and every row carries ``population_model``.  The returned rows also include ``p_bif``,
     the power solved from the same ANL fit at ``bifurcation_anl`` (default
     ``4/(3*sqrt(3)) ~= 0.77``), and ``p_bif_sub_3db``. Both are ``NaN``
@@ -6287,6 +6309,7 @@ def find_best_power(
         _apply_population_fallback(
             best_rows, rows_by_tone,
             min_tones=population_fallback_min_tones,
+            target_anl=target_anl,
         )
     for row in best_rows:
         row.pop("_context", None)
@@ -6390,12 +6413,18 @@ def _population_power_model(best_rows, rows_by_tone, *, min_tones):
 
 
 def _apply_population_fallback(best_rows, rows_by_tone, *, min_tones,
-                               label="find_best_power"):
+                               target_anl=None, label="find_best_power"):
     """Replace unreliable per-tone fallbacks with the population prediction.
 
-    Only tones that lost the ANL power-law pick are touched, and the
-    prediction is clipped into the power window that tone was actually swept
-    over, so this can never invent a power the hardware was not asked for.
+    Only tones that lost the ANL power-law pick (and did not take their own
+    measured crossing) are touched, and the prediction is clipped into the
+    power window that tone was actually swept over, so this can never invent
+    a power the hardware was not asked for.  With ``target_anl`` it is also
+    capped at the tone's own measured anl: no higher than where that anl
+    crosses ``target_anl`` (``anl_crossing_dbm``), or, with no crossing, than
+    the lowest valid row already at or over it.  The population line knows
+    only a tone's Q; on krm4-mcr row 1 it put early bifurcators 150 and 291
+    6-9 dB above their own crossings, at anl ~1.
     """
     model = _population_power_model(best_rows, rows_by_tone, min_tones=min_tones)
     if model is None:
@@ -6408,7 +6437,11 @@ def _apply_population_fallback(best_rows, rows_by_tone, *, min_tones,
              "residual_sigma_db", "n_tones", "source")
         }
         row["population_power_dbm"] = float("nan")
+        row["measured_anl_cap_dbm"] = float("nan")
+        row["measured_anl_capped"] = False
         if row.get("chosen_criterion") == "anl_power_law" and not row.get("flagged"):
+            continue
+        if row.get("chosen_criterion") == "anl_crossing":
             continue
         context = row.get("_context") or {}
         x = model["x_by_tone"].get(int(row["tone_index"]), np.nan)
@@ -6436,6 +6469,19 @@ def _apply_population_fallback(best_rows, rows_by_tone, *, min_tones,
         if np.isfinite(cap) and predicted > cap:
             predicted = cap
             row["hysteresis_capped"] = True
+        # Nor place the tone above where its own anl already reached the target.
+        own = float(row.get("anl_crossing_dbm", np.nan))
+        if target_anl is not None and not np.isfinite(own) and context:
+            anl = np.array([float(r.get("anl", np.nan)) for r in context["rows"]])
+            over = (context["valid"] & np.isfinite(anl) & (anl >= float(target_anl))
+                    & np.isfinite(context["powers"]))
+            if np.any(over):
+                own = float(np.min(context["powers"][over]))
+        if target_anl is not None and np.isfinite(own):
+            row["measured_anl_cap_dbm"] = own
+            if predicted > own:
+                predicted = own
+                row["measured_anl_capped"] = True
         row["population_power_dbm"] = predicted
         row["superseded_criterion"] = row.get("chosen_criterion")
         row["superseded_power_dbm"] = row.get("chosen_power_dbm")
@@ -6749,7 +6795,7 @@ def _restore_best_row(row):
         "chosen_power_dbm", "p_bif", "p_bif_sub_3db", "bifurcation_anl",
         "median_reduced_chi2", "fr_gap_linewidths",
         "anl_crossing_dbm", "anl_crossing_mismatch_db",
-        "population_power_dbm", "superseded_power_dbm",
+        "population_power_dbm", "superseded_power_dbm", "measured_anl_cap_dbm",
         "p_hyst_onset", "p_hyst_onset_err", "p_hyst_lower", "p_hyst_upper",
         "p_bif_minus_onset_db", "hysteresis_cap_dbm", "anl_direction_ratio",
     ):
@@ -10446,6 +10492,7 @@ def _save_empty_best_power_plot(
 
 _BEST_POWER_CRITERION_LABELS = {
     "anl_power_law": "fitted target ANL",
+    "anl_crossing": "measured ANL crossing of target",
     "anl_threshold": "highest measured power below target ANL",
     "anl_nearest_target": "measured ANL nearest target",
     "hysteresis_onset": "measured hysteresis onset, backed off",
