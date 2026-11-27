@@ -272,14 +272,17 @@ For this instrument's Al-Ti-Al film (`Tc` ~ 1 K) the kernels give:
 
 | `fr` | 100 mK | 150 mK | 200 mK | 300 mK |
 |---|---|---|---|---|
-| 0.5 GHz | 6.9 | 9.6 | 12.2 | 17.4 |
-| 1.0 GHz | 4.5 | 6.1 | 7.6 | 10.7 |
-| 2.0 GHz | 3.1 | 4.1 | 5.0 | 6.8 |
+| 0.5 GHz | 3.5 | 4.8 | 6.1 | 8.7 |
+| 1.0 GHz | 2.2 | 3.0 | 3.8 | 5.3 |
+| 2.0 GHz | 1.6 | 2.0 | 2.5 | 3.4 |
 
-The assumed gap ratio barely matters — `beta` moves only 6.3 to 5.9 across
-`gap_ratio` 1.4 to 2.2 — so the proximitised trilayer needs no special
-treatment. `estimate_beta`'s default `beta_range` is deliberately wide enough to
-span that whole table; narrow it with `beta_from_kernels` for a real check. A
+`beta` here is `|dx/d(1/Qi)|` = `S2/(2 S1)`; the literature's `beta = S2/S1` is
+twice it. (Before v1.8.3 `beta_from_kernels` returned `S2/S1`, so this table and
+tier 3 were 2× high.) The assumed gap ratio barely matters — `beta` moves only
+3.15 to 2.94 across `gap_ratio` 1.4 to 2.2 — so the proximitised trilayer needs no
+special treatment. Measured ratios on SOUK arrays sit 2–4× above the kernels, so
+`estimate_beta`'s default `beta_range` of `(1.0, 20.0)` reaches further above the
+table than below; narrow it with `beta_from_kernels` for a real check. A
 measured ratio far outside it means de-embedding leakage, not physics — the same
 fault the off-resonance coherence test catches independently.
 

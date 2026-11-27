@@ -5120,7 +5120,9 @@ def beta_from_kernels(Tc, T, fr, gap_ratio=1.764):
     ``beta = (1/2) |d sigma_2 / d n_qp| / (d sigma_1 / d n_qp)`` is a property
     of the film and the readout frequency alone, so this needs no measurement
     at all -- it is tier 3 of `combine_quadratures`'s fallback ladder, and the
-    reason a missing optical loading sweep is not a blocker.
+    reason a missing optical loading sweep is not a blocker. It is
+    ``|d x / d(1/Qi)|``, the convention of `estimate_beta`; the literature's
+    ``beta = S2 / S1 = d sigma_2 / d sigma_1`` is twice it.
 
     Parameters
     ----------
@@ -5148,16 +5150,18 @@ def beta_from_kernels(Tc, T, fr, gap_ratio=1.764):
     Uses the low-temperature limits
 
     ``d sigma_1 / d n_qp  ~  sqrt(2 Delta / (pi k T)) sinh(xi) K_0(xi)``,
-    ``d sigma_2 / d n_qp  ~ -pi [1 + sqrt(2 Delta / (pi k T)) e^-xi I_0(xi)]``,
+    ``d sigma_2 / d n_qp  ~ -(pi/2) [1 + sqrt(2 Delta / (pi k T)) e^-xi I_0(xi)]``,
 
     with ``xi = h fr / (2 k T)``, both in units of ``1 / (N_0 h fr)``, which
-    cancels in the ratio. Valid for ``T << Tc`` and ``h fr << Delta``; outside
-    that the prediction should not be leaned on.
+    cancels in the ratio (Gao's thesis; ``sigma`` in units of ``sigma_n``).
+    Valid for ``T << Tc`` and ``h fr << Delta``; outside that the prediction
+    should not be leaned on. Before v1.8.3 ``d sigma_2`` carried ``pi`` and the
+    result was twice this.
 
     Examples
     --------
     >>> b = beta_from_kernels(Tc=1.2, T=0.1, fr=1e9)
-    >>> bool(1.0 < b < 6.0)
+    >>> bool(1.0 < b < 3.0)
     True
     >>> bool(beta_from_kernels(1.2, 0.3, 1e9) > beta_from_kernels(1.2, 0.1, 1e9))
     True
@@ -5169,7 +5173,7 @@ def beta_from_kernels(Tc, T, fr, gap_ratio=1.764):
     root = np.sqrt(2.0 * delta / (np.pi * k_b * float(T)))
 
     d_sigma1 = root * np.sinh(xi) * scipy_special.k0(xi)
-    d_sigma2 = np.pi * (1.0 + root * np.exp(-xi) * scipy_special.i0(xi))
+    d_sigma2 = 0.5 * np.pi * (1.0 + root * np.exp(-xi) * scipy_special.i0(xi))
     if not d_sigma1 > 0:
         raise ValueError(
             f"Mattis-Bardeen kernel is degenerate at Tc={Tc}, T={T}, fr={fr}")
@@ -5379,7 +5383,7 @@ def signal_direction_from_loads(load_k, fr, Qi, power_w=None,
 def estimate_beta(data, other=None, sample_rate=None, tones=None,
                   f_range=None, sweep_data=None, psd_kwargs=None,
                   reference_tone_frequency=None, conversion_method=None,
-                  calibrations=None, beta_range=(1.5, 20.0), match_rx_gain='auto', export=None):
+                  calibrations=None, beta_range=(1.0, 20.0), match_rx_gain='auto', export=None):
     """
     Measure the responsivity ratio ``beta`` by in-band regression.
 
@@ -5407,7 +5411,7 @@ def estimate_beta(data, other=None, sample_rate=None, tones=None,
     sweep_data, reference_tone_frequency, conversion_method, calibrations, psd_kwargs, match_rx_gain
         As in `cross_psd`, when a raw capture is given.
     beta_range : tuple of float, optional
-        Plausible range for the sanity check. Default ``(1.5, 20.0)``, wide
+        Plausible range for the sanity check. Default ``(1.0, 20.0)``, wide
         enough to cover this instrument's whole operating space (see Notes) and
         so loose enough only to catch values that are physically absurd.
         **For a real check, narrow it with** `beta_from_kernels` **for the film,
@@ -5460,14 +5464,16 @@ def estimate_beta(data, other=None, sample_rate=None, tones=None,
     ========  ======  ======  ======  ======
     ``fr``    100 mK  150 mK  200 mK  300 mK
     ========  ======  ======  ======  ======
-    0.5 GHz     6.9     9.6    12.2    17.4
-    1.0 GHz     4.5     6.1     7.6    10.7
-    2.0 GHz     3.1     4.1     5.0     6.8
+    0.5 GHz     3.5     4.8     6.1     8.7
+    1.0 GHz     2.2     3.0     3.8     5.3
+    2.0 GHz     1.6     2.0     2.5     3.4
     ========  ======  ======  ======  ======
 
     The assumed gap ratio barely matters -- at 150 mK and 1 GHz, ``beta`` moves
-    only 6.3 to 5.9 across ``gap_ratio`` 1.4 to 2.2 -- so a proximitised
-    trilayer needs no special treatment here.
+    only 3.15 to 2.94 across ``gap_ratio`` 1.4 to 2.2 -- so a proximitised
+    trilayer needs no special treatment here. Measured ratios on SOUK arrays
+    sit above the kernels (2-4x for the optical response at 80 mK), so the
+    range is wider above than below.
 
     See Also
     --------
@@ -5584,8 +5590,8 @@ def combine_quadratures(data, other=None, *, beta=None, weights='scalar',
         Range over which to report the sensitivity to ``beta``. Default
         ``(1.8, 4.0)``. Pass the range `beta_from_kernels` gives for the
         actual film and readout frequency if the point estimate is uncertain --
-        for an Al-Ti-Al film at ``Tc`` ~ 1 K that is nearer 4-8 at 1 GHz, and
-        7-17 at 0.5 GHz.
+        for an Al-Ti-Al film at ``Tc`` ~ 1 K that is about 2-5 at 1 GHz, and
+        3.5-9 at 0.5 GHz, over 100-300 mK.
     **cross_kwargs
         Passed to `cross_psd` when ``data`` is not already one of its results.
 
@@ -5643,7 +5649,7 @@ def combine_quadratures(data, other=None, *, beta=None, weights='scalar',
     against 1.03x for the scalar weights over 0.1-5 Hz.
 
     ``beta`` is a strong function of readout frequency and temperature -- for
-    an Al-Ti-Al film at ``Tc`` ~ 1 K it runs 4.5 at 1 GHz and 100 mK to 17 at
+    an Al-Ti-Al film at ``Tc`` ~ 1 K it runs 2.2 at 1 GHz and 100 mK to 8.7 at
     0.5 GHz and 300 mK -- so a value quoted for one instrument, or one bath
     temperature, does not transfer. Use `beta_from_kernels` with the actual
     resonance frequency; see `estimate_beta`'s Notes for a table.

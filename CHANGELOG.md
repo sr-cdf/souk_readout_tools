@@ -19,6 +19,14 @@
 - New fields `slope_angle_sd`, `slope_window_hz`, `slope_coarse`. Snapshot conversion prepares once
   per tone, not per block. Doc: `doc/conversions.md`.
 
+**`timeseries.beta_from_kernels` was 2× high**
+- It returned `S2/S1`; the package's `beta` (`estimate_beta`, `combine_quadratures`) is
+  `|dx/d(1/Qi)|` = `S2/(2 S1)`. `d sigma_2/d n_qp` now carries `pi/2` (Gao). Tier 3 of
+  `combine_quadratures` referred dissipation 2× too strongly; measured `beta` was always right.
+- 1 GHz, 150 mK, Tc 1 K: 6.1 -> 3.0 (matches nov2026_pipeline's `mb_x`/`mb_q`).
+- `estimate_beta` default `beta_range` (1.5, 20.0) -> (1.0, 20.0); kernel tables in
+  `estimate_beta` Notes and `doc/timeseries_analysis.md` halved.
+
 **Batch snapshot npz stores int32 I/Q** (`export_batch_snapshots`, `batch_snapshots(export_file=...)`)
 - `snapshots_tone_<i>` is `(num_snapshots, len_snapshot, 2)` int32, the firmware word: lossless,
   half of complex128; non-integer data stays complex128. `import_batch_snapshots` reads both.
