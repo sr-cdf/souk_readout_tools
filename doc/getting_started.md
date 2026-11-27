@@ -1037,6 +1037,35 @@ sweeps with multiple resonances in one tone. The result is also list-like over
 
 If `sweep_data=None` (the default), `find_resonances` will call `wideband_sweep()` internally to acquire the data. Any extra keyword arguments are forwarded to `wideband_sweep()`.
 
+### Selecting Usable Resonances
+
+Save everything the finder found, then keep the resonances worth putting tones
+on and save those as a second file in the same format:
+
+```python
+client.find_resonances(wbs, save_filename='wbs_all.resonances')
+
+res = client.filter_resonances('wbs_all.resonances',
+                               exclude_by_id=[12, 40],      # removed before any cut
+                               f_min=500e6, f_max=1000e6,   # Hz
+                               qi_min=2e4,                  # also qr_/qc_/qi_ min/max
+                               dip_depth_min_db=3,
+                               min_spacing_linewidths=4)    # or min_spacing_hz
+# filter_resonances: 369 -> 341 kept (frequency -3, Qi -14, dip depth -10, too close -1)
+
+client.save_resonances_file('wbs.resonances', res)
+freqs = res['FrequencyHz']          # same columns as read_resonances_file()
+```
+
+IDs in `exclude_by_id` (the file's `ID` column) are removed first, then the
+range cuts run. Then any group of resonances that are too close
+together is reduced to the one with the highest Qi. Resonances are too close when
+they are less than `min_spacing_hz` apart, or less than `min_spacing_linewidths`
+times the larger of their two linewidths apart. The input can be a filename, the
+dict from `read_resonances_file()`, or the result of `find_resonances()`. The
+returned `ID` column holds each resonance's ID in the input. The saved file is
+renumbered from 0000.
+
 ### Available Data Formats
 
 The resonance finder can operate on different representations of the S21 data:

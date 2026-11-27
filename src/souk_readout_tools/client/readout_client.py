@@ -7502,9 +7502,185 @@ class ReadoutClient:
             encoding=None
         )
 
-        # Build dict: use the field names that genfromtxt generated
-        resonances = {name: data[name] for name in data.dtype.names}
+        # Build dict: use the field names that genfromtxt generated.
+        # atleast_1d: a one-row file would otherwise give 0-d columns.
+        resonances = {name: np.atleast_1d(data[name])
+                      for name in data.dtype.names}
         return resonances
+
+    @staticmethod
+    def _resonance_columns(resonances):
+        """Return ``resonances`` as read_resonances_file()'s column dict.
+
+        Accepts a ``.resonances`` filename, that dict, or the result of
+        find_resonances() (a list of ResonanceResult).
+        """
+        if isinstance(resonances, (str, os.PathLike)):
+            return ReadoutClient.read_resonances_file(str(resonances))
+        if isinstance(resonances, dict):
+            return {name: np.atleast_1d(np.asarray(v))
+                    for name, v in resonances.items()}
+        # find_resonances() result: None/NaN/inf become 0, as in the file.
+        rows = list(resonances)
+
+        def column(attr):
+            v = np.array([np.nan if getattr(r, attr) is None
+                          else getattr(r, attr) for r in rows], dtype=float)
+            return np.where(np.isfinite(v), v, 0.0)
+
+        return {
+            'ID': np.arange(len(rows)),
+            'FrequencyHz': column('frequency'),
+            'LinewidthHz': column('fwhm'),
+            'QfactorQr': column('q_factor'),
+            'Qcoupling': column('qc'),
+            'Qinternal': column('qi'),
+            'DipDepthdB': column('dip_depth'),
+        }
+
+    @staticmethod
+    def filter_resonances(resonances, exclude_by_id=None, f_min=None, f_max=None,
+                          qr_min=None, qr_max=None, qc_min=None, qc_max=None,
+                          qi_min=None, qi_max=None, dip_depth_min_db=None,
+                          min_spacing_hz=None, min_spacing_linewidths=None,
+                          verbose=True):
+        """
+        Keep only the usable resonances from a resonance list.
+
+        Typical use: save everything find_resonances() finds, pick the
+        resonances to put tones on, and save those as a second file::
+
+            client.find_resonances(wbs, save_filename='wbs_all.resonances')
+            res = client.filter_resonances('wbs_all.resonances',
+                                           f_min=500e6, f_max=1000e6,
+                                           qi_min=2e4, dip_depth_min_db=3,
+                                           min_spacing_linewidths=4)
+            client.save_resonances_file('wbs.resonances', res)
+            freqs = res['FrequencyHz']
+
+        Rows listed in ``exclude_by_id`` are removed before anything else.
+        The range cuts are applied next. The spacing rule then runs on what
+        is left: resonances are taken in order of decreasing Qi, and each is
+        kept only if it is not too close to one already kept, so every group
+        of close resonances is reduced to its highest-Qi member. Two
+        resonances are too close if they are less than ``min_spacing_hz``
+        apart, or less than ``min_spacing_linewidths`` times the larger of
+        their two linewidths apart.
+
+        Args:
+            resonances: a ``.resonances`` filename, the dict returned by
+                read_resonances_file(), or the result of find_resonances().
+            exclude_by_id (int or list of int): IDs (the file's ``ID``
+                column) to remove before any other cut, e.g. resonances
+                judged bad by eye. IDs not in the input are reported.
+            f_min, f_max (float): keep FrequencyHz within these limits (Hz).
+            qr_min, qr_max, qc_min, qc_max, qi_min, qi_max (float): keep
+                QfactorQr / Qcoupling / Qinternal within these limits.
+            dip_depth_min_db (float): keep DipDepthdB >= this (dB; the file
+                stores depth as a positive number).
+            min_spacing_hz (float): minimum separation between kept
+                resonances, Hz.
+            min_spacing_linewidths (float): minimum separation between kept
+                resonances, in linewidths.
+            verbose (bool): print how many resonances each cut removed.
+
+            A limit left as None is not applied. A Q of 0 in the file means
+            the estimate failed, so any Q minimum removes it.
+
+        Returns:
+            dict: the kept rows, sorted by frequency, with the same columns as
+            read_resonances_file(). ``ID`` is each row's ID in the input, so
+            it says which of the original resonances survived.
+        """
+        res = ReadoutClient._resonance_columns(resonances)
+        f = np.asarray(res['FrequencyHz'], dtype=float)
+        keep = np.ones(len(f), dtype=bool)
+        removed = {}
+
+        if exclude_by_id is not None:
+            ids = np.asarray(res['ID'])
+            exclude = np.atleast_1d(np.asarray(exclude_by_id, dtype=int))
+            missing = np.setdiff1d(exclude, ids)
+            if missing.size:
+                print(f'filter_resonances: exclude_by_id {missing.tolist()} '
+                      f'not in the input')
+            ok = ~np.isin(ids, exclude)
+            removed['by ID'] = int((~ok).sum())
+            keep &= ok
+
+        for label, name, lo, hi in [
+                ('frequency', 'FrequencyHz', f_min, f_max),
+                ('Qr', 'QfactorQr', qr_min, qr_max),
+                ('Qc', 'Qcoupling', qc_min, qc_max),
+                ('Qi', 'Qinternal', qi_min, qi_max),
+                ('dip depth', 'DipDepthdB', dip_depth_min_db, None)]:
+            if lo is None and hi is None:
+                continue
+            v = np.asarray(res[name], dtype=float)
+            ok = np.ones(len(v), dtype=bool)
+            if lo is not None:
+                ok &= v >= lo
+            if hi is not None:
+                ok &= v <= hi
+            removed[label] = int((keep & ~ok).sum())
+            keep &= ok
+
+        if min_spacing_hz is not None or min_spacing_linewidths is not None:
+            lw = np.asarray(res['LinewidthHz'], dtype=float)
+            qi = np.asarray(res['Qinternal'], dtype=float)
+            candidates = np.flatnonzero(keep)
+            kept = []
+            for i in candidates[np.argsort(-qi[candidates], kind='stable')]:
+                if kept:
+                    gap = np.abs(f[kept] - f[i])
+                    limit = np.zeros(len(kept))
+                    if min_spacing_hz is not None:
+                        limit = np.maximum(limit, min_spacing_hz)
+                    if min_spacing_linewidths is not None:
+                        limit = np.maximum(limit, min_spacing_linewidths
+                                           * np.maximum(lw[kept], lw[i]))
+                    if np.any(gap < limit):
+                        continue
+                kept.append(i)
+            removed['too close'] = len(candidates) - len(kept)
+            keep[:] = False
+            keep[kept] = True
+
+        rows = np.flatnonzero(keep)
+        rows = rows[np.argsort(f[rows], kind='stable')]
+        if verbose:
+            cuts = ', '.join(f'{label} -{n}' for label, n in removed.items())
+            print(f'filter_resonances: {len(f)} -> {len(rows)} kept'
+                  + (f' ({cuts})' if cuts else ''))
+        return {name: np.asarray(v)[rows] for name, v in res.items()}
+
+    @staticmethod
+    def save_resonances_file(filename, resonances):
+        """
+        Write a resonance list to a ``.resonances`` file that
+        read_resonances_file() reads back. The format is the one
+        find_resonances(save_filename=...) and the MKID finder app write.
+
+        Rows are written in the order given and numbered 0000, 0001, ...;
+        the input's ``ID`` column is not written.
+
+        Args:
+            filename (str): output path; its extension is replaced by
+                ``.resonances``.
+            resonances: the dict from filter_resonances() or
+                read_resonances_file(), or the result of find_resonances().
+
+        Returns:
+            str: the path written.
+        """
+        from ..peak_finder import ResonanceResult, write_resonances
+        res = ReadoutClient._resonance_columns(resonances)
+        rows = [ResonanceResult(peak_idx=0, frequency=f, fwhm=lw,
+                                q_factor=qr, qc=qc, qi=qi, dip_depth=depth)
+                for f, lw, qr, qc, qi, depth in zip(
+                    res['FrequencyHz'], res['LinewidthHz'], res['QfactorQr'],
+                    res['Qcoupling'], res['Qinternal'], res['DipDepthdB'])]
+        return write_resonances(rows, filename)[0]
 
 
     # TODO: Add a tone_powers parameter to wideband_sweep to allow specifying

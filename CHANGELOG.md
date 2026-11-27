@@ -27,6 +27,15 @@
 - `estimate_beta` default `beta_range` (1.5, 20.0) -> (1.0, 20.0); kernel tables in
   `estimate_beta` Notes and `doc/timeseries_analysis.md` halved.
 
+**`filter_resonances` + `save_resonances_file`: keep the usable resonances**
+- `client.filter_resonances(res, exclude_by_id, f_min, f_max, qr_/qc_/qi_ min/max,
+  dip_depth_min_db, min_spacing_hz, min_spacing_linewidths)`: `exclude_by_id` removed
+  first; close groups keep the highest-Qi member.
+  Input: a `.resonances` file, `read_resonances_file()` dict or `find_resonances()` result.
+- `client.save_resonances_file(filename, res)` writes the same `.resonances` format
+  (round trip byte-identical). Doc: `doc/getting_started.md` "Selecting Usable Resonances".
+- `read_resonances_file` returns 1-d columns for a one-row file (was 0-d).
+
 **Batch snapshot npz stores int32 I/Q** (`export_batch_snapshots`, `batch_snapshots(export_file=...)`)
 - `snapshots_tone_<i>` is `(num_snapshots, len_snapshot, 2)` int32, the firmware word: lossless,
   half of complex128; non-integer data stays complex128. `import_batch_snapshots` reads both.
