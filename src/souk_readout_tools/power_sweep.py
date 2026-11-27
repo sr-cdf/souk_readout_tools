@@ -483,12 +483,13 @@ def _find_dip_centers(sweep_data, centers, spans, follow_min_depth_db,
     return next_centers, record
 
 
-def _steepest_phase_frequencies(sweep_data, centers):
-    """Each regular tone's steepest-phase-slope frequency in ``sweep_data``.
+def _max_gradient_frequencies(sweep_data, centers):
+    """Each regular tone's frequency of maximum ``|dS21/df|`` in ``sweep_data``.
 
-    The same choice as ``perform_retune(method='max_dphidf')``, which is where
-    a phase readout parks; ``run_power_sweep(noise_seconds=...)`` captures
-    there.  Blind tones, and tones without a usable trace, keep ``centers``.
+    The same choice as ``perform_retune(method='max_gradient')`` (its default)
+    and the steepest point of the resonance circle;
+    ``run_power_sweep(noise_seconds=...)`` captures there.  Blind tones, and
+    tones without a usable trace, keep ``centers``.
     """
     sweep_f = np.atleast_2d(np.asarray(sweep_data["sweep_f"], dtype=float))
     sweep_i = np.atleast_2d(np.asarray(sweep_data["sweep_i"], dtype=float))
@@ -509,8 +510,7 @@ def _steepest_phase_frequencies(sweep_data, centers):
         f, z = f[good], z[good]
         order = np.argsort(f)
         f, z = f[order], z[order]
-        dphidf = np.abs(np.gradient(np.unwrap(np.angle(z)), f))
-        out[tone_index] = f[int(np.argmax(dphidf))]
+        out[tone_index] = f[int(np.argmax(np.abs(np.gradient(z, f))))]
     return out
 
 
@@ -902,8 +902,8 @@ def run_power_sweep(
         ``False``.
     noise_seconds : float, optional
         If positive, after each step's sweeps retune every regular tone to
-        the steepest phase slope of that step's upward sweep (the point
-        ``perform_retune(method='max_dphidf')`` parks at) and capture this
+        the maximum ``|dS21/df|`` of that step's upward sweep (the point
+        ``perform_retune(method='max_gradient')`` parks at) and capture this
         many seconds of ``get_samples`` timestream there, saved as
         ``data/step_XXXX_noise.npy`` in :py:meth:`ReadoutClient.export_samples`
         format.  This measures noise against drive within each tone, for
@@ -1166,13 +1166,13 @@ def run_power_sweep(
 
     def _capture_noise(step, index, sweep_data, step_centers, requested,
                        readback):
-        """Retune to the steepest phase slope of ``sweep_data`` and save a
+        """Retune to the maximum |dS21/df| of ``sweep_data`` and save a
         ``noise_seconds`` timestream there as this step's noise artifact."""
         _progress(verbose, f"  Capturing {noise_seconds:g} s of noise at the "
-                           "steepest phase slope")
+                           "maximum |dS21/df|")
         _require_success(
             client.set_tone_frequencies(
-                _steepest_phase_frequencies(sweep_data, step_centers)),
+                _max_gradient_frequencies(sweep_data, step_centers)),
             "set_tone_frequencies failed",
         )
         # Read back: the comb may snap to the accumulation-rate grid.

@@ -161,8 +161,9 @@ The sweep also pre-centres the first saved trace and follows resonator motion
 between power steps by default.
 
 To see how the noise itself changes with drive, pass `noise_seconds=10` (for
-example). After each step's sweeps the tones are retuned to the steepest phase
-slope of that step's sweep and a timestream is saved as
+example). After each step's sweeps the tones are retuned to the maximum
+`|dS21/df|` of that step's sweep (as `perform_retune`'s default
+`max_gradient`) and a timestream is saved as
 `data/step_XXXX_noise.npy`. Convert each capture with its own step's sweep as
 the calibration and the step's `noise_tone_frequencies_hz` as the tone
 frequencies. Discard steps above each tone's bifurcation power
@@ -274,9 +275,13 @@ plot_sweep(
 )
 ```
 
-`perform_retune()` supports `max_gradient`, `min_mag`, and `max_dphidf`.
-`max_dphidf` is useful when the desired operating point is the steepest phase
-slope. The retune refreshes ADC calibration by default, freezes it before the
+`perform_retune()` supports `max_gradient` (the default), `min_mag`, and
+`max_dphidf`. `max_gradient` parks at the maximum `|dS21/df|`, the steepest
+point of the resonance circle, which is also where `operating_point_hz` and
+tone tracking put a tone. `max_dphidf` takes the phase of the raw sweep about
+the IQ origin (no delay removal, no circle centring), so on a deep dip it lands
+next to the `|S21|` minimum, not at the steepest point; at anl 0.39 on MS6 that
+is 0.1-0.13 linewidths above it. The retune refreshes ADC calibration by default, freezes it before the
 sweep, and leaves it frozen afterwards.
 
 ## Record On/Off Noise

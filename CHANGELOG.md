@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Power-sweep noise captures park at max gradient** (`run_power_sweep(noise_seconds=...)`)
+- Was the raw-phase `max_dphidf` point (next to the |S21| minimum on deep dips); now the maximum
+  |dS21/df|, as `perform_retune`'s default `max_gradient` and `operating_point_hz`.
+  `power_sweep._steepest_phase_frequencies` -> `_max_gradient_frequencies`. Doc: `doc/resonator_noise_workflow.md`.
+
 **Batch snapshot npz stores int32 I/Q** (`export_batch_snapshots`, `batch_snapshots(export_file=...)`)
 - `snapshots_tone_<i>` is `(num_snapshots, len_snapshot, 2)` int32, the firmware word: lossless,
   half of complex128; non-integer data stays complex128. `import_batch_snapshots` reads both.
