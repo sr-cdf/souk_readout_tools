@@ -5867,7 +5867,7 @@ class ReadoutServer:
         getter_kwargs = getter_kwargs or {}
         blind_values = None
         try:
-            current = np.atleast_1d(getter(self.r, self.config, **getter_kwargs))
+            current = np.atleast_1d(getter(self.r, self.r_fast, self.config, **getter_kwargs))
             if len(current) == total:
                 blind_values = current[plan['blind_indices']]
         except Exception as e:
