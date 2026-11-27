@@ -98,7 +98,7 @@ one-shot form.
 
 | method | how | needs |
 |---|---|---|
-| `linearized` | tangent/normal projection on the sweep's local gradient `g = dz/df`: with `u = (z − z_ref)/g`, shift `= −Re u`, `fr·Δ(1/2Qi) = −Im u` | sweep; any basis (the map is conformal) |
+| `linearized` | tangent/normal projection on the sweep's local gradient `g = dz/df` (an adaptive local cubic, below): with `u = (z − z_ref)/g`, shift `= −Re u`, `fr·Δ(1/2Qi) = −Im u` | sweep; any basis (the map is conformal) |
 | `phase` | the centred phase and log-radius over the centred slope: with `w = ln(z_c / z_ref)`, shift `= −Im w / (dφ/df)`, `fr·Δ(1/2Qi) = Re w / (dφ/df)` | calibration (centring); slope and reference from the sweep, else the model (linear fits) |
 | `mobius` | exact inversion of the fitted circle, `ResonatorCalibration.convert_centered_iq`; the Duffing relation is inverted analytically for driven fits | calibration |
 | `lookup` | inverts the sweep's whole centred phase curve: follows large signals, NaN beyond the swept span | sweep (the calibration, if given, sets the centring) |
@@ -110,6 +110,19 @@ dissipation exactly to first order. Raw phase over a raw slope does not —
 it read 98 Hz of frequency from a 141 Hz-equivalent loss step in the tests.
 `resonator.convert_samples` applies any of these to a parsed capture, by
 name.
+
+The sweep's `z_ref` and `g` at the tone come from `resonator.local_sweep_slope`:
+a cubic fitted to the nearest sweep points, its window chosen per tone (the
+widest whose slope agrees with every narrower one within the noise, held to
+where the tangent turns by less than 0.5 rad), after isolated bad points near
+the tone are dropped. `smooth_window_hz` is the smallest window it may use.
+The direction of `g` is what matters: a tilt `θ` puts `θ² S_x` of frequency
+noise into the dissipation. The earlier Savitzky–Golay + `np.gradient`
+estimate was a chord on sweeps whose step is a few % of a linewidth, tilted
+by 40–80 mrad on cold anl 0.385 MS10 tones, enough to fake a 0.4–0.9 dB
+dissipation excess. `LinearizedResonatorCalibration.slope_angle_sd` gives
+the slope's direction error; `slope_coarse` marks tones where the sweep step
+is too coarse for the curvature (a denser sweep fixes it).
 
 ## Three-point modulation
 

@@ -948,42 +948,199 @@ def smooth_sweep(frequencies, s21, smooth_window_hz=1000):
             + 1j * signal.savgol_filter(z.imag, window, 1))
 
 
+# Nested windows (sweep points nearest the tone) tried by local_sweep_slope, roughly geometric.
+_SLOPE_LADDER = (5, 7, 9, 11, 13, 17, 21, 27, 33, 41, 51, 65, 81, 101, 129, 161,
+                 201, 257, 321, 401)
+_SLOPE_SCREEN_POINTS = 15
+
+
+def sweep_noise_sigma(s21):
+    """Per-component white-noise sigma of a complex sweep.
+
+    From the median absolute third difference: it cancels the curve up to a
+    quadratic and has variance ``20 sigma**2`` for white noise, and the median
+    ignores the few points where a resonance bends faster than that.
+    """
+    d3 = np.diff(np.asarray(s21, dtype=complex), 3)
+    if d3.size == 0:
+        return 0.0
+    return float(1.4826 * np.median(np.abs(np.r_[d3.real, d3.imag])) / np.sqrt(20.0))
+
+
+def _local_cubic(f, z, f0, idx):
+    """Least-squares cubic in ``f - f0`` on the points ``idx``: value, slope,
+    second derivative, hat diagonal, residuals, and the slope's variance per
+    unit noise variance (per component)."""
+    w = np.max(np.abs(f[idx] - f0))
+    X = np.vander((f[idx] - f0) / w, 4, increasing=True)
+    beta = np.linalg.lstsq(X, z[idx], rcond=None)[0]
+    G = np.linalg.pinv(X.T @ X)
+    hat = np.einsum('ij,jk,ik->i', X, G, X)
+    return (beta[0], beta[1] / w, 2.0 * beta[2] / w ** 2, hat,
+            z[idx] - X @ beta, G[1, 1] / w ** 2)
+
+
+def local_sweep_slope(frequencies, s21, reference_frequency, *, min_window_hz=0.0,
+                      gamma=3.0, cap=0.5):
+    """S21 and its slope dS21/df at one frequency of a complex sweep.
+
+    A cubic in frequency is fitted to the sweep points nearest
+    ``reference_frequency``, over a window that adapts to the sweep: wide
+    where the sweep is noisy and the curve gentle, narrow where it bends
+    fast, so neither a fixed smoothing width nor the sweep step decides the
+    answer.
+
+    Parameters
+    ----------
+    frequencies, s21 : array_like
+        One tone's sweep: frequencies (Hz) and complex S21, any order.
+    reference_frequency : float
+        Where to evaluate (Hz), normally the tone frequency.
+    min_window_hz : float, optional
+        Smallest window (full width, Hz) the fit may use. 0 lets it go down
+        to five points.
+    gamma : float, optional
+        How far, in standard errors, a wider window's slope may stray from a
+        narrower one's before the wider window is judged biased.
+    cap : float, optional
+        Largest tangent turn (rad) allowed across each half of the window.
+
+    Returns
+    -------
+    dict
+        ``value`` (complex S21 at the frequency), ``slope`` (complex dS21/df,
+        per Hz), ``angle_sd`` (1-sigma error of the slope's direction, rad),
+        ``window_hz``, ``n_points`` (points in the fit), ``n_rejected`` (bad
+        points left out) and ``coarse`` (True when the two smallest windows
+        already disagree beyond the noise: the sweep step is coarse for the
+        curvature there, or the sweep jumps; the slope is then the five-point
+        one and ``angle_sd`` holds that disagreement. A denser sweep fixes it).
+
+    Notes
+    -----
+    1. Noise: ``sweep_noise_sigma`` of the whole sweep.
+    2. Bad points: among the 15 points nearest the frequency, any whose
+       leave-one-out residual from a cubic through the others exceeds six
+       times the larger of the noise and that fit's median residual (so a
+       cubic that cannot follow a steep curve raises the bar rather than
+       rejecting good points) is dropped, up to three passes.
+    3. Window (Lepski's rule): cubics on the nearest 5, 7, 9, 11, 13, 17, ...
+       good points; the widest whose slope agrees with every narrower one to
+       within ``gamma * sqrt(2)`` of that narrower window's standard error.
+    4. Under heavy noise a slowly growing bias can pass step 3, so each half
+       of the window is also held to ``cap / kappa``, kappa being how fast the
+       tangent turns there, ``|Im(S21'' / S21')|`` from the widest accepted
+       fit (about ``4 / linewidth`` at resonance).
+
+    Examples
+    --------
+    >>> f = np.linspace(0.999e9, 1.001e9, 2001)
+    >>> sweep = 1 - 0.5 / (1 + 2j * 2e4 * (f - 1e9) / 1e9)
+    >>> s = local_sweep_slope(f, sweep, 1e9 + 3e3)
+    >>> exact = -0.5 * -2j * 2e4 / 1e9 / (1 + 2j * 2e4 * 3e3 / 1e9) ** 2
+    >>> bool(abs(s['slope'] / exact - 1) < 1e-3)
+    True
+    """
+    f = np.asarray(frequencies, dtype=float)
+    z = np.asarray(s21, dtype=complex)
+    ok = np.isfinite(f) & np.isfinite(z)
+    order = np.argsort(f[ok])
+    f, z = f[ok][order], z[ok][order]
+    f0 = float(reference_frequency)
+    if f.size < 5:                                  # too few points to fit: interpolate the gradient
+        g = np.gradient(z, f) if f.size > 1 else np.full(f.size, np.nan + 0j)
+        return dict(value=interpolate_complex_trace(f, z, f0),
+                    slope=interpolate_complex_trace(f, g, f0), angle_sd=np.nan,
+                    window_hz=float(np.ptp(f)) if f.size else np.nan, n_points=int(f.size),
+                    n_rejected=0, coarse=True)
+    sigma = sweep_noise_sigma(z)
+
+    # 2. bad points among those nearest f0
+    near = np.sort(np.argsort(np.abs(f - f0))[:_SLOPE_SCREEN_POINTS])
+    bad = np.zeros(near.size, bool)
+    for _ in range(3):
+        keep = near[~bad]
+        if keep.size < 8:
+            break
+        _, _, _, hat, r, _ = _local_cubic(f, z, f0, keep)
+        hat = np.clip(hat, 0.0, 0.99)
+        scale = max(sigma, np.median(np.abs(r)) / 1.18)
+        new = np.abs(r) / (1 - hat) > 6.0 * scale / np.sqrt(1 - hat)
+        if not new.any():
+            break
+        bad[np.flatnonzero(~bad)[new]] = True
+    rejected = set(near[bad].tolist())
+    good = np.array([i for i in np.argsort(np.abs(f - f0)) if i not in rejected])
+
+    # 3. widest window still consistent with the narrower ones
+    ladder = [k for k in _SLOPE_LADDER if k <= good.size] or [good.size]
+    fits, disagreeing = [], None
+    for k in ladder:
+        idx = np.sort(good[:k])
+        if 2 * np.max(np.abs(f[idx] - f0)) < min_window_hz and k < ladder[-1]:
+            continue
+        v, g, g2, _, _, c11 = _local_cubic(f, z, f0, idx)
+        sd = sigma * np.sqrt(c11)
+        if any(abs(g - gj) > gamma * np.sqrt(2.0) * sdj for _, gj, _, sdj, _ in fits):
+            if len(fits) == 1:
+                disagreeing = g
+            break
+        fits.append((v, g, g2, sd, idx))
+    coarse = len(fits) == 1 and disagreeing is not None
+
+    # 4. hold each half-window to cap / kappa
+    if cap and len(fits) > 1:
+        _, g_w, g2_w, _, _ = fits[-1]
+        kappa = abs((g2_w / g_w).imag) if abs(g_w) > 0 else 0.0
+        if kappa > 0:
+            fits = fits[:1] + [fi for fi in fits[1:] if np.max(np.abs(f[fi[4]] - f0)) <= cap / kappa]
+    v, g, _, sd, idx = fits[-1]
+    if coarse:
+        sd = max(sd, abs(disagreeing - g) / np.sqrt(2.0))
+    return dict(value=complex(v), slope=complex(g),
+                angle_sd=float(sd / abs(g)) if abs(g) > 0 else np.inf,
+                window_hz=float(np.ptp(f[idx])), n_points=int(idx.size),
+                n_rejected=len(rejected), coarse=bool(coarse))
+
+
 @dataclass(frozen=True)
 class LinearizedResonatorCalibration:
-    """Small-signal tangent/normal projection around one probe frequency."""
+    """Small-signal tangent/normal projection around one probe frequency.
+
+    ``slope_angle_sd``, ``slope_window_hz`` and ``slope_coarse`` describe
+    how well the sweep fixed the slope (see :func:`local_sweep_slope`).
+    """
     reference_frequency: float
     reference_iq: complex
     gradient: complex
+    slope_angle_sd: float = float('nan')
+    slope_window_hz: float = float('nan')
+    slope_coarse: bool = False
 
     @classmethod
     def from_sweep(cls, frequencies, s21, reference_frequency,
                    smooth_window_hz=1000):
-        """Build a local linearized calibration from a complex sweep."""
+        """Build a local linearized calibration from a complex sweep.
+
+        The reference I/Q and the slope dS21/df at ``reference_frequency``
+        come from :func:`local_sweep_slope`, a local cubic whose window adapts
+        to the sweep's noise and curvature, never narrower than
+        ``smooth_window_hz``. Before v1.8.3 the sweep was Savitzky-Golay
+        smoothed (forced to at least 3 points) and differentiated by
+        ``np.gradient``: on sweeps whose step is a few % of a linewidth that
+        is a chord, tilted by up to ~0.1 rad on the steep side of a driven
+        resonance, which leaks frequency noise into the dissipation.
+        """
         frequencies = np.asarray(frequencies, dtype=float)
         z = np.asarray(s21, dtype=complex)
         if frequencies.ndim != 1 or z.ndim != 1 or frequencies.size != z.size:
             raise ValueError("frequencies and s21 must be matching 1-D arrays")
         if frequencies.size < 2:
             raise ValueError("at least two sweep points are required")
-        z = smooth_sweep(frequencies, z, smooth_window_hz)
-        gradient = np.gradient(z, frequencies)
-        order = np.argsort(frequencies)
-        f_sorted = frequencies[order]
-        z_sorted = z[order]
-        gradient_sorted = gradient[order]
-        reference_iq = (
-            np.interp(reference_frequency, f_sorted, z_sorted.real)
-            + 1j * np.interp(reference_frequency, f_sorted, z_sorted.imag)
-        )
-        reference_gradient = (
-            np.interp(reference_frequency, f_sorted, gradient_sorted.real)
-            + 1j * np.interp(reference_frequency, f_sorted, gradient_sorted.imag)
-        )
-        return cls(
-            float(reference_frequency),
-            complex(reference_iq),
-            complex(reference_gradient),
-        )
+        s = local_sweep_slope(frequencies, z, reference_frequency,
+                              min_window_hz=smooth_window_hz or 0.0)
+        return cls(float(reference_frequency), s['value'], s['slope'],
+                   s['angle_sd'], s['window_hz'], s['coarse'])
 
     def convert_raw_iq(self, s21, *, fractional=True):
         """Project raw IQ displacement onto local frequency/dissipation axes."""

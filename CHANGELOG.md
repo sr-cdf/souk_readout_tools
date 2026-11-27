@@ -7,6 +7,18 @@
   |dS21/df|, as `perform_retune`'s default `max_gradient` and `operating_point_hz`.
   `power_sweep._steepest_phase_frequencies` -> `_max_gradient_frequencies`. Doc: `doc/resonator_noise_workflow.md`.
 
+**Linearized conversion: the sweep slope is an adaptive local cubic** (`resonator.local_sweep_slope`)
+- `LinearizedResonatorCalibration.from_sweep` (every `'linearized'` conversion) took the slope from a
+  Savitzky-Golay smooth (forced to >= 3 points, against its docstring) plus `np.gradient`: a chord when the
+  sweep step is a few % of a linewidth. Tilt 40-85 mrad on cold MS10 tones (anl 0.385, step 0.06 lw),
+  which leaked TLS into d and faked a +0.4-0.9 dB V-pol S_d excess; now 0 +- 0.1 dB (bottom 85 mK +0.44).
+- Now: a cubic on the nearest points, window by Lepski's rule against the sweep noise (MAD of the third
+  difference), each half held to 0.5 rad of tangent turn, isolated bad points screened out.
+  `smooth_window_hz` is the smallest window. Synthetic stress test (skew, 1-20 dB dips, anl to 0.74,
+  noise, glitches): median direction error 15 mrad vs 55; 13 vs 44 at real sweep noise.
+- New fields `slope_angle_sd`, `slope_window_hz`, `slope_coarse`. Snapshot conversion prepares once
+  per tone, not per block. Doc: `doc/conversions.md`.
+
 **Batch snapshot npz stores int32 I/Q** (`export_batch_snapshots`, `batch_snapshots(export_file=...)`)
 - `snapshots_tone_<i>` is `(num_snapshots, len_snapshot, 2)` int32, the firmware word: lossless,
   half of complex128; non-integer data stays complex128. `import_batch_snapshots` reads both.

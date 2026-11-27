@@ -351,7 +351,7 @@ reference_frequencies = np.asarray(
     samples_on["info"]["tones"]["frequencies_hz"]
 )
 reference_frequency = reference_frequencies[tone_index]
-smooth_window_hz = linewidths[tone_index] / 3
+smooth_window_hz = 1000  # the smallest slope window; it adapts per tone above that (resonator.local_sweep_slope)
 
 plot_timestream_on_resonance(
     samples_on,

@@ -1587,8 +1587,9 @@ fig = plot_timestream(
 With no `calibrations=`, `convert_samples` uses the calibration the capture
 carries. The methods:
 
-- `'linearized'` (default): projection on the sweep's local gradient. Needs
-  only the sweep; first order.
+- `'linearized'` (default): projection on the sweep's local gradient (an
+  adaptive local cubic, `resonator.local_sweep_slope`). Needs only the sweep;
+  first order.
 - `'mobius'`: exact inversion of the fitted model, Duffing included.
 - `'phase'` and `'lookup'`: the fixed-tone form of the three-point conversion,
   and an inversion of the sweep's whole phase curve that follows large

@@ -2544,16 +2544,14 @@ def _snapshot_panel_data(snaps, format, tone_index, info, sweep_data,
     acc_len = _snapshot_acc_len(snapshot_data, sweep_data)
     scaled = snaps * acc_len
     ts_like = _snapshot_as_accumulated(info, acc_len)
-    top, bot = [], []
-    for block in range(scaled.shape[0]):
-        ff, fd = _compute_freq_diss(
-            ts_like, tone_index, scaled[block].real, scaled[block].imag,
-            sweep_data, reference_tone_frequency=reference_tone_frequency,
-            smooth_window_hz=smooth_window_hz,
-            conversion_method=conversion_method, calibrations=calibrations,
-            match_rx_gain=match_rx_gain)
-        top.append(ff)
-        bot.append(fd)
+    # every block at once: the conversion is per sample, and preparing it once per tone
+    # (not per block) matters now that the linearized slope is fitted
+    top, bot = _compute_freq_diss(
+        ts_like, tone_index, scaled.real, scaled.imag,
+        sweep_data, reference_tone_frequency=reference_tone_frequency,
+        smooth_window_hz=smooth_window_hz,
+        conversion_method=conversion_method, calibrations=calibrations,
+        match_rx_gain=match_rx_gain)
     scale = (_linewidth_scale(calibrations, tone_index)
              if format == 'linewidths' else 1.0)
     return scale * np.asarray(top), scale * np.asarray(bot)
