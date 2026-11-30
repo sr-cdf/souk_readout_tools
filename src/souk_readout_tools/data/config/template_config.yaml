@@ -183,6 +183,8 @@ rf_frontend:
                                      #                      circuit: TX bypass only. Its RX S21 is
                                      #                      not modelled: set rx_amp_enabled_s21_db
                                      #                      and rx_input_1db_comp_dbm below.
+                                     #   souk_dual_channel  2 ch, 0x3D/0x3C + 0x39/0x38, TX+RX
+                                     #                      bypass (assumed)
                                      # (addresses are recv/transmit; check with
                                      #  `i2cdetect -y -r 0 0x38 0x3f` on the board)
     rf_channel: 0                    # module channel (0 or 1); copy_template_config()

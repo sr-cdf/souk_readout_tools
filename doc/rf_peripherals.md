@@ -116,6 +116,12 @@ row there. The default when the key is missing is `cardiff_dual`.
 | `cardiff_dual` | 0x3B/0x3A, 0x39/0x38 | TX and RX |
 | `manchester_single` | 0x3B/0x3A | TX and RX |
 | `rx_prototype` | 0x3D/0x38 (one channel) | TX only (new RX circuit) |
+| `souk_dual_channel` | 0x3D/0x3C, 0x39/0x38 | TX and RX (assumed, not yet measured) |
+
+`souk_dual_channel` answers at the same four addresses as the prototype, but
+as two ordinary channels, matching the module A/B straps in upstream's CLI. On
+a bus with both models' addresses the server suggests `souk_dual_channel` (the
+fuller match).
 
 The prototype's one channel is controlled from two different channels'
 expanders: RX attenuator on 0x3D, TX attenuator and bypass on 0x38. It also

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**RF module model `souk_dual_channel`** (`MIXERLESS_MODULE_MODELS`)
+- New dual-channel module on krm4-mcr (2026-11-30): ch0 0x3D/0x3C, ch1 0x39/0x38 (recv/transmit),
+  as upstream CLI module A/B. TX+RX bypass amps assumed, not yet measured. Doc: `doc/rf_peripherals.md`.
+
 **Power-sweep noise captures park at max gradient** (`run_power_sweep(noise_seconds=...)`)
 - Was the raw-phase `max_dphidf` point (next to the |S21| minimum on deep dips); now the maximum
   |dS21/df|, as `perform_retune`'s default `max_gradient` and `operating_point_hz`.

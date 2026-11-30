@@ -183,6 +183,7 @@ v1.6.x).
 | ALSA sound-card DAC output | v1.7.8 |
 | KRM board management controller over USB serial | v1.7.9 |
 | RF module models `cardiff_dual` / `manchester_single` / `rx_prototype` | v1.8.2 |
+| RF module model `souk_dual_channel` | Unreleased |
 
 ---
 
