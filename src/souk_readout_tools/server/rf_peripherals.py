@@ -97,8 +97,8 @@ MIXERLESS_MODULE_MODELS = {
     ],
     # New dual-channel module, fitted to krm4-mcr on 2026-11-30. Its bus
     # (0x38 0x39 0x3C 0x3D) matches the module A/B straps in upstream's CLI
-    # (souk_rf_mixerless_module.main(), 01a65ed). The bypass amps are assumed
-    # to be TX and RX on both channels -- unconfirmed until measured.
+    # (souk_rf_mixerless_module.main(), 01a65ed). Mapping and bypass amps (TX
+    # and RX, both channels, ~23 dB each) confirmed on a VNA on 2026-11-30.
     'souk_dual_channel': [
         {'recv': 0x3D, 'transmit': 0x3C, 'bypass_amps': ('tx', 'rx')},
         {'recv': 0x39, 'transmit': 0x38, 'bypass_amps': ('tx', 'rx')},
