@@ -875,6 +875,16 @@ def mobius_coordinate(z_centered, radius, Ql):
         2.0 * float(Ql) * (float(radius) + z))
 
 
+def invert_mobius_coordinate(coordinate, radius, Ql):
+    """Return the centered-circle IQ of a complex Möbius coordinate.
+
+    The inverse of :func:`mobius_coordinate`:
+    ``z = radius * (1 - 2j*Ql*w) / (1 + 2j*Ql*w)``.
+    """
+    w = np.asarray(coordinate, dtype=complex)
+    return float(radius) * (1 - 2j * float(Ql) * w) / (1 + 2j * float(Ql) * w)
+
+
 def physical_frequency_fraction(x_circle, Ql, *, anl=0.0,
                                 frequency_origin_fraction=0.0,
                                 matched_dissipation=0.0, method='mobius'):

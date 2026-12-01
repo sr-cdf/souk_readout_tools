@@ -164,7 +164,9 @@ row per completed modulation cycle. The keys you will use most:
   moves up, relative to the capture's mean cycle; `resonance_frequency_hz` is
   the absolute resonance (calibrated tones).
 - `matched_dissipation_shift` — `Δ(1/(2·Qi))`, the dissipation on the same
-  scale as the fractional frequency shift, relative to the mean cycle.
+  scale as the fractional frequency shift, relative to the mean cycle;
+  `internal_loss` is the absolute loss `1/Qi` (calibrated tones), the one to
+  compare between captures.
 - `center_detuning_hz` / `center_detuning_linewidths` / `needs_update` —
   resonance minus modulation centre, from the phase inflection: the tracking
   inputs, next section.
@@ -778,6 +780,7 @@ Per-cycle, per-tone demodulation in one of two bases (see [De-embedding](#de-emb
 | `resonance_shift_hz` | tangent/normal projection on the live I/Q gradient, relative to the mean cycle | `−Im ln(z_c/z_ref) / (dφ/df)` (`conversion='phase'`), relative to the mean cycle |
 | `matched_dissipation_shift` | the normal component ÷ the centre frequency | `Re ln(z_c/z_ref) / (dφ/df)` ÷ the centre frequency, i.e. `Δ(1/(2·Qi))` |
 | `resonance_frequency_hz` | NaN | the reference's resonance (the calibration's inversion) + `resonance_shift_hz` |
+| `internal_loss` | NaN | `1/Qi`: the calibration's, plus twice the reference's absolute loss + `matched_dissipation_shift` |
 | `center_detuning_linewidths` | curvature form `φ''/(2φ'\|φ'\|)`, NaN unless `linewidth_hz`; reads 13–100× high | resonance − centre by the calibration's exact inversion (`resonator.mobius_center_detuning`), right in scale for driven tones |
 | `center_detuning_hz` | × `linewidth_hz` | × the calibration's `fr/Ql` |
 | `needs_update` | `\|center_detuning_linewidths\| > threshold_linewidths` | same |
@@ -804,7 +807,8 @@ Either form reads the modulation state from `data['info']` and groups with
 grouping options such as `on_missing='fill'`.
 
 Returns `(n_samples, n_tones)` arrays: `resonance_shift_hz`,
-`matched_dissipation_shift`, `resonance_frequency_hz` (calibrated tones),
+`matched_dissipation_shift`, `resonance_frequency_hz` and `internal_loss`
+(`1/Qi`, absolute like the frequency; calibrated tones),
 `center_detuning_hz` / `center_detuning_linewidths` / `needs_update` (held
 across each cycle), `z_demod`, `mag`, `phase_rad`, `phase_unwrapped_rad`,
 `dphi_df` (each point's local slope), `center_dphi_df` and `d2phi_df2`; per
@@ -825,6 +829,12 @@ interpolation between non-settling demodulated samples while preserving
 settling samples as NaN. Incomplete cycles and missing packets remain NaN. The
 default `method='accurate'` handles repeated centre points like
 `[-1000, 0, +1000, 0]`.
+
+A calibrated tone's per-point reference is the samples' mean taken on the
+circle's Möbius coordinate (`resonator.mobius_coordinate`), where the circle is
+a straight line and the loss is linear. A plain I/Q mean of samples spread along
+the curved circle (a resonance swinging by 0.1 linewidths under an HWP) lies
+inside it and read 0.01–0.04 linewidths of loss that was not there.
 
 The returned dict also carries parsed-timestream-compatible `i_data` / `q_data`
 views of `z_demod`, plus `sample_rate`, `packet_counter`, `info`, and related
@@ -855,6 +865,10 @@ carrying the reference along the measured
 I/Q gradient. Needs the recording's tone updates (`receive_stream`
 subscribes by default); `calibration` defaults to the one the recording
 carries (`info['resonators']`, pushed with `set_resonator_calibrations`).
+`resonance_frequency_hz` and `internal_loss` are absolute and pass through the
+joins unchanged; `resonance_shift_hz` and `matched_dissipation_shift` are
+relative to the demodulator's first reference, so their levels are not
+comparable between separate demodulations.
 
 ---
 

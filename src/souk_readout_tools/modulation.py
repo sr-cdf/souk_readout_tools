@@ -51,8 +51,9 @@ import numpy as np
 
 from .resonator import (ResonatorCalibration, apply_readout_correction,
                         calibration_for_tone, calibration_from_data,
-                        detuning_from_derivatives, is_calibration_record,
-                        mobius_center_detuning, operating_point_hz, phase_derivatives,
+                        detuning_from_derivatives, invert_mobius_coordinate,
+                        is_calibration_record, mobius_center_detuning,
+                        mobius_coordinate, operating_point_hz, phase_derivatives,
                         phase_shift_and_dissipation, project_iq_tangent_normal,
                         readout_correction_factors, recorded_rx_gain_ratio,
                         to_basis)
@@ -223,6 +224,18 @@ def _nanmean_quiet(a, axis=None):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', category=RuntimeWarning)
         return np.nanmean(a, axis=axis)
+
+
+def _circle_mean(z_centered, cal, axis=None):
+    """Mean of circle-centred I/Q, taken on the circle's Möbius coordinate.
+
+    On that coordinate the resonance circle is a straight line and the loss is
+    linear (``-Im``), so the mean keeps the samples' mean loss. A plain I/Q
+    mean of samples spread along the curved circle lies inside it and reads as
+    extra loss: 0.01-0.04 linewidths for a resonance swinging by 0.1.
+    """
+    w = mobius_coordinate(z_centered, cal.radius, cal.Ql)
+    return invert_mobius_coordinate(_nanmean_quiet(w, axis=axis), cal.radius, cal.Ql)
 
 
 def _unwrap_nan_segments(phase):
@@ -1248,8 +1261,9 @@ def demodulate_timestream(grouped, offsets=None, *, method='accurate',
     dict
         Sample-aligned arrays, shape ``(n_samples, n_tones)``: ``z_demod``,
         ``mag``, ``phase_rad``, ``phase_unwrapped_rad``, ``resonance_shift_hz``,
-        ``matched_dissipation_shift``, ``resonance_frequency_hz`` (calibrated
-        tones only; NaN otherwise), ``center_detuning_hz`` /
+        ``matched_dissipation_shift``, ``resonance_frequency_hz`` and
+        ``internal_loss`` (``1/Qi``, absolute like the frequency) (calibrated
+        tones only; NaN otherwise, or without a fitted Qi), ``center_detuning_hz`` /
         ``center_detuning_linewidths`` / ``needs_update`` (per cycle,
         calibrated tones only, by the calibration's inversion,
         ``resonator.mobius_center_detuning``), ``dphi_df`` (local
@@ -1351,6 +1365,7 @@ def demodulate_timestream(grouped, offsets=None, *, method='accurate',
         'resonance_shift_hz': np.full(sample_shape, np.nan),
         'matched_dissipation_shift': np.full(sample_shape, np.nan),
         'resonance_frequency_hz': np.full(sample_shape, np.nan),
+        'internal_loss': np.full(sample_shape, np.nan),
         'dphi_df': np.full(sample_shape, np.nan),
         'center_dphi_df': np.full(sample_shape, np.nan),
         'd2phi_df2': np.full(sample_shape, np.nan),
@@ -1580,9 +1595,14 @@ def demodulate_timestream(grouped, offsets=None, *, method='accurate',
 
         # Per-point reference = external value, or the capture mean (settling
         # samples excluded), falling back to the all-sample mean where empty.
+        # A calibrated tone's mean is taken on the circle (_circle_mean).
         z_fit_basis = np.where(fit_sample_mask, z_basis, np.nan + 1j * np.nan)
-        ref = _nanmean_quiet(z_fit_basis, axis=(0, 2))
-        ref_all = _nanmean_quiet(z_basis, axis=(0, 2))
+        if centred:
+            ref = _circle_mean(z_fit_basis, cal, axis=(0, 2))
+            ref_all = _circle_mean(z_basis, cal, axis=(0, 2))
+        else:
+            ref = _nanmean_quiet(z_fit_basis, axis=(0, 2))
+            ref_all = _nanmean_quiet(z_basis, axis=(0, 2))
         ref = np.where(np.isfinite(ref), ref, ref_all)
         if ref_input is not None and np.all(np.isfinite(ref_input[:, t])):
             ref = ref_input[:, t]
@@ -1655,6 +1675,9 @@ def demodulate_timestream(grouped, offsets=None, *, method='accurate',
         out['matched_dissipation_shift'][idx, t] = dissipation_group[valid]
         out['resonance_frequency_hz'][idx, t] = (
             reference_resonance[t] + shift_group[valid] if centred else np.nan)
+        if centred:      # 1/Qi = the calibration's, plus twice the absolute Delta(1/(2 Qi))
+            out['internal_loss'][idx, t] = 1.0 / cal.Qi + 2.0 * (
+                reference_dissipation[t] + dissipation_group[valid])
 
         offset_grid = np.broadcast_to(f[None, :, None], sample_index.shape)
         local_grid = np.broadcast_to(local_slope[:, :, None], sample_index.shape)
@@ -1705,6 +1728,8 @@ def demodulate_timestream(grouped, offsets=None, *, method='accurate',
                 out['matched_dissipation_shift'][sample_idx, t] = dissipation
                 if centred:
                     out['resonance_frequency_hz'][sample_idx, t] = reference_resonance[t] + shift
+                    out['internal_loss'][sample_idx, t] = 1.0 / cal.Qi + 2.0 * (
+                        reference_dissipation[t] + dissipation)
                 out['modulation_offset_hz'][sample_idx, t] = f[p]
                 out['dphi_df'][sample_idx, t] = local_slope[cycle_idx, p]
                 out['center_dphi_df'][sample_idx, t] = slope_center[cycle_idx]
@@ -1849,7 +1874,8 @@ def demodulate(grouped, offsets=None, *, method='fast', linewidth_hz=None,
         ``d2phi_df2``, ``center_detuning_linewidths``, ``center_detuning_hz``,
         ``needs_update`` (bool), ``resonance_shift_hz`` and
         ``matched_dissipation_shift`` (relative to the mean cycle), and
-        ``resonance_frequency_hz`` (calibrated tones only); plus ``revision``
+        ``resonance_frequency_hz`` and ``internal_loss`` (``1/Qi``; calibrated
+        tones only); plus ``revision``
         ``(n_cycles,)`` and cycle-aligned metadata copied from
         :func:`group_cycles` when available: ``packet_counter``,
         ``telescope_time``, ``packet_error``, ``packet_missing``,
@@ -1880,6 +1906,7 @@ def demodulate(grouped, offsets=None, *, method='fast', linewidth_hz=None,
         'resonance_shift_hz': np.full(shape, np.nan),
         'matched_dissipation_shift': np.full(shape, np.nan),
         'resonance_frequency_hz': np.full(shape, np.nan),
+        'internal_loss': np.full(shape, np.nan),
         'center_detuning_linewidths': np.full(shape, np.nan),
         'center_detuning_hz': np.full(shape, np.nan),
         'needs_update': np.zeros(shape, dtype=bool),
@@ -1948,8 +1975,8 @@ def demodulate(grouped, offsets=None, *, method='fast', linewidth_hz=None,
                 out['needs_update'][:, t] = np.abs(center_lw) > threshold_linewidths
 
         # The centre point's shift and dissipation about the mean cycle (or
-        # the supplied baseline phase).
-        reference = _nanmean_quiet(zb[:, ci])
+        # the supplied baseline phase), a calibrated tone's mean on the circle.
+        reference = _circle_mean(zb[:, ci], cal) if centred else _nanmean_quiet(zb[:, ci])
         if phase_baseline is not None:
             reference = np.abs(reference) * np.exp(
                 1j * np.asarray(phase_baseline, dtype=float)[t])
@@ -1963,6 +1990,8 @@ def demodulate(grouped, offsets=None, *, method='fast', linewidth_hz=None,
         if centred:
             out['resonance_frequency_hz'][:, t] = shift + _reference_resonance_hz(
                 cal, reference, center_hz + f[ci])
+            out['internal_loss'][:, t] = 1.0 / cal.Qi + 2.0 * (
+                dissipation + cal.convert_centered_iq(reference)[1])
 
     return out
 
@@ -2092,7 +2121,7 @@ class StreamDemodulator:
             raise ValueError('Demodulation requires modulation state in stream metadata')
 
         fields = ('resonance_shift_hz', 'matched_dissipation_shift',
-                  'resonance_frequency_hz', *CYCLE_FIELDS)
+                  'resonance_frequency_hz', 'internal_loss', *CYCLE_FIELDS)
         merged = {field: np.full((n, len(keys)), np.nan) for field in fields}
         iq = {field: np.full((n, len(keys)), np.nan) for field in ('i_data', 'q_data')}
         z_demod = np.full((n, len(keys)), np.nan + 1j * np.nan)
@@ -2374,7 +2403,7 @@ class StreamDemodulator:
         else:
             result = dict(samples)
             for field in ('resonance_shift_hz', 'matched_dissipation_shift',
-                          'resonance_frequency_hz', *CYCLE_FIELDS):
+                          'resonance_frequency_hz', 'internal_loss', *CYCLE_FIELDS):
                 result[field] = np.full((n, tones), np.nan)
             result['i_data'] = {key: np.full(n, np.nan) for key in samples['i_data']}
             result['q_data'] = {key: np.full(n, np.nan) for key in samples['q_data']}

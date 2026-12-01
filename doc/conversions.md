@@ -224,7 +224,8 @@ is what the [sweep table](#the-sweep-table) takes out); an uncalibrated tone by
 carrying the reference I/Q along the measured gradient by the probe move (first
 order in the accumulated move: for drifts approaching a linewidth, use a
 calibration). Nothing is matched across a join, so a real change at a commit is
-kept. Stream-to-DAC keeps one
+kept. Each reference is the samples' mean on the circle's Möbius coordinate,
+not in I/Q (a mean along the curved circle lies inside it and reads as loss). Stream-to-DAC keeps one
 reference and adds the centre steps, `(f_centre[rev] − f_centre[ref]) +
 shift about the reference` — exact to first order in the centred basis,
 which depends on the detuning alone.

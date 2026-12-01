@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**Demodulated dissipation: references averaged on the circle; new absolute `internal_loss`**
+(`modulation.demodulate_timestream`, `demodulate`, `StreamDemodulator`)
+- A calibrated tone's per-point reference was the plain I/Q mean. Samples spread along the curved circle
+  (e.g. a HWP swing of 0.1 lw) average inside it, read as extra loss: `matched_dissipation_shift` sat
+  0.012 lw low (median, up to 0.04) in hwp_spin_6a_pid source-on. The mean is now taken on
+  `resonator.mobius_coordinate` (new inverse `resonator.invert_mobius_coordinate`).
+- New output `internal_loss` (`1/Qi`, calibrated tones), absolute like `resonance_frequency_hz`;
+  `matched_dissipation_shift` is relative to each demodulator's first reference. Source on vs off:
+  +0.015 lw for every tone (was -0.011 from separate references). Doc: `doc/frequency_modulation.md`.
+
 **RF module model `souk_dual_channel`** (`MIXERLESS_MODULE_MODELS`)
 - New dual-channel module on krm4-mcr (2026-11-30): ch0 0x3D/0x3C, ch1 0x39/0x38 (recv/transmit),
   as upstream CLI module A/B. Mapping and TX+RX bypass amps confirmed on a VNA. Doc: `doc/rf_peripherals.md`.
