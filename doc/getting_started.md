@@ -882,6 +882,41 @@ accepts either a config file (`-C`) or an address/port pair, plus
 > session time) is still being finalised. Treat G3 timestamps as
 > firmware-PTP for now.
 
+#### Simulated G3 files
+
+`g3_stream.write_g3_stream` writes I/Q you supply into a `.g3` file with the
+same layout as `receive_stream_g3`, so downstream code can be tested on a known
+signal. No server or mock stream is involved, and it is not paced in real time.
+`read_g3_stream` reads a simulated file or a real capture back into arrays.
+
+```python
+import time
+import numpy as np
+from souk_readout_tools import g3_stream
+
+rate = 2500.0                                   # a rate the firmware can stream at
+t_rel = np.arange(int(10 * rate)) / rate
+t = time.time() + t_rel                         # unix seconds, one per sample
+z = 1e5 * np.exp(2j * np.pi * 3.0 * t_rel)      # (n_tones, n_samples), or 1-D for one tone
+g3_stream.write_g3_stream('sim.g3', t, z.real, z.imag, tone_frequencies=[1.1e9],
+                          description='3 Hz phase rotation')
+
+sim = g3_stream.read_g3_stream('sim.g3')        # sim['t'], sim['i'], sim['q'], sim['cnt'], ...
+```
+
+- `i`/`q` are raw stream counts. They are rounded to integers and must fit in int32.
+- The header columns default to a clean capture: `cnt` counts samples, flags
+  and `err` are 0, and `telescope_time` advances by exactly
+  `adc_clk_hz / 8 / sample_rate` ticks per sample. A gap in `t` makes `cnt`
+  and `telescope_time` jump, as dropped packets do. Pass `flags`, `cnt`, `err`
+  or `telescope_time` to simulate faults.
+- The metadata `info` comes from the mock server, set to your tones and rate.
+  The metadata and both `Observation` frames carry `simulated = True`.
+- For long simulations, write in pieces with
+  `G3StreamWriter(filename, sample_rate=..., tone_frequencies=...)` as a context
+  manager, calling `writer.write(t, i, q)` once per piece. A minute of 400 tones
+  at 2.5 kHz takes ~5 s to write and ~165 MB on disk.
+
 ### Triggered Streaming
 
 The server can also stream samples on external trigger pulses:

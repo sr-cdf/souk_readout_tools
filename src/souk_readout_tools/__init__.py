@@ -25,6 +25,7 @@ _SUBMODULES = [
     "noise",
     "timeseries",
     "stream_file",
+    "g3_stream",
     "timing",
     "plotting",
 ]

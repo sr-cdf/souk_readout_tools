@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**Simulated G3 stream files** (new `g3_stream` module)
+- `write_g3_stream(filename, t, i, q)` writes supplied I/Q in the `receive_stream_g3` layout
+  (Observation, Wiring with the metadata, 400-sample Scan frames, Observation, plus the `.json` sidecar).
+  The metadata `info` comes from the mock server, and files are marked `simulated`.
+  `G3StreamWriter` writes in pieces, for long simulations. `read_g3_stream` reads simulated files or
+  real captures back into arrays.
+- Header columns default to a clean capture: contiguous `cnt` (gaps in `t` jump it), and `telescope_time` in
+  307.2 MHz ticks stepping exactly `clk/rate` per sample. All of them can be overridden.
+  Doc: `doc/getting_started.md` (Simulated G3 files).
+
 **Demodulated dissipation: references averaged on the circle; new absolute `internal_loss`**
 (`modulation.demodulate_timestream`, `demodulate`, `StreamDemodulator`)
 - A calibrated tone's per-point reference was the plain I/Q mean. Samples spread along the curved circle
